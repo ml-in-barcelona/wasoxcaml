@@ -1,117 +1,141 @@
-# Wasocaml
+<div align="center">
 
-*Wasocaml* is an [OCaml] compiler to [Wasm].
+# Wasoxcaml
 
-It uses the Flambda IR of the compiler as a source language and targets [Wasm-GC].
+**OxCaml → WebAssembly GC, with OxCaml's unboxed types kept unboxed.**
 
-This is a fork of [OCamlPro/wasocaml], whose authors describe it as an unmaintained prototype. The fork is based on OCaml 5.5.2. It is still a prototype: see [Known gaps](#known-gaps).
+[![OxCaml 5.4.0-ox19](https://img.shields.io/badge/OxCaml-5.4.0--ox19-ee6a1a)](https://github.com/oxcaml/oxcaml)
+[![Wasm-GC](https://img.shields.io/badge/target-Wasm--GC-654ff0)](https://github.com/WebAssembly/gc)
+[![Node 26](https://img.shields.io/badge/node-26-5fa04e)](https://nodejs.org)
+[![Status: prototype](https://img.shields.io/badge/status-prototype-yellow)](#known-gaps)
+
+[Why](#why) · [How it works](#how-it-works) · [Benchmarks](#benchmarks) · [Quickstart](#quickstart) · [Known gaps](#known-gaps)
+
+</div>
+
+---
+
+*Wasoxcaml* compiles [OxCaml] to [Wasm-GC]. It takes the Flambda 2 terms that unmodified OxCaml produces and emits Wasm-GC from them. A mixed record becomes a flat struct, an array of `float#` becomes a Wasm array of `f64`, and `float#` and `int64#` stay `f64` and `i64` in locals.
+
+| | OxCaml `-target wasm_of_ocaml` | Wasoxcaml |
+|---|---|---|
+| `float#`, `int64#` | boxed | `f64`, `i64` |
+| Mixed record | one slot per field, boxed | one flat struct per shape |
+| `float#` array | boxed elements | `(array f64)` |
+| Mixed records, 1M records | 19.4 s | **1.0 s** (18.7x) |
+| `int64_u` array, 1M elements | 12.4 s | **0.5 s** (24.9x) |
+
+It is a prototype, and also an argument: OxCaml's layouts can survive the trip to the browser.
+
+## Why
+
+OxCaml gives OCaml unboxed types, mixed records and `local_` so that hot code stops allocating. Its Wasm target throws most of that away. It goes through JSIR to [wasm_of_ocaml], where, per `middle_end/flambda2/to_jsir/README.md` at `5.4.0-ox19`:
+
+- naked floats, `int32` and `int64` are boxed;
+- a mixed record gets one slot per field, each holding a boxed value;
+- `local_` is ignored;
+- SIMD is not supported.
+
+A program written for OxCaml's layouts therefore runs on the web as if it had none. On a mixed-record benchmark, `-target wasm_of_ocaml` was 16 to 28 times slower than native.
+
+Wasm-GC has structs with typed fields and arrays of `f64` and `i64`, so OxCaml's layouts map onto it almost one to one. Wasoxcaml emits them directly instead of going through a uniform representation.
+
+Two other reasons:
+
+- **Portability.** OxCaml code that relies on unboxed types should not need a separate, slower design to run in Node, a browser or an edge runtime.
+- **Maintenance is cheap now.** Following an internal IR such as Flambda 2 from one release to the next used to make a compiler fork a chore. With LLM-assisted development, keeping up with a tag is routine work. Wasoxcaml does not patch OxCaml. It links against OxCaml's `compiler-libs` and follows release tags.
+
+## How it works
+
+- **Driver.** `wasox/driver.ml` instantiates OxCaml's `Optcompile.Make` with a backend that runs `Flambda2.lambda_to_flambda` at `-O3` and hands the result to the emitter. It uses no patches, only `compiler-libs` from OxCaml `5.4.0-ox19`.
+- **Emitter.** `wasox/wasox_emit.ml` translates Flambda 2 into Wasm-GC text:
+  - Continuations become `block`, recursive continuations become `loop`, and `Switch` becomes `br_table`.
+  - Exceptions travel as a return flag, and each call branches to its exception continuation.
+  - `int` is `i64` in locals and `i31` (or a boxed `i64`) in uniform slots.
+  - `float#`, `float32#`, `int64#`, `int32#` and `nativeint#` are `f64`, `f32`, `i64` and `i32`. `int8#` and `int16#` are packed fields.
+  - A mixed record gets one final struct type per shape. Unboxed arrays become typed Wasm arrays.
+  - Closures have typed slots.
+- **Units.** Each compilation unit becomes its own Wasm module. Without `-opaque`, Flambda 2 inlines across units, and the linker merges the units, keeps only the code a program reaches, and runs `wasm-opt -O3` on the whole program.
+- **Runtime.** Wasoxcaml has its own runtime, written in Wasm text (`wasox/runtime/*.wat`): core values, bytes, comparison, hashing, Marshal, channels, objects and callbacks. Only the runtime code a program uses gets linked: a pure arithmetic function links into a module of under 256 bytes, with no imports and no linear memory.
+
+## Benchmarks
+
+These are the first milestone's numbers, from 2026-12-17, on micro-benchmarks. Each test was compiled from the same source four ways: native OxCaml `5.4.0-ox19`, Wasoxcaml, and `-target wasm_of_ocaml` with and without `-link-jsir`, all at `-O3`. Every build printed the same output as native. Times are hyperfine means of 7 runs on Node 26.12, on a busy shared machine:
+
+| Test | Native | Wasoxcaml | `wasm_of_ocaml` | `-link-jsir` | Speedup |
+|---|---|---|---|---|---|
+| `fib 30` (mostly startup) | 3.5 ms | 21.6 ms | 49.3 ms | 32.7 ms | 1.5x |
+| `float#` loop, 10⁸ steps | 160 ms | 321 ms | 637 ms | 1240 ms | 2.0x |
+| Mixed record, 1,000 records | 400 ms | 763 ms | 6294 ms | 6221 ms | 8.2x |
+| Mixed record, 1M records | 767 ms | 1041 ms | 19421 ms | 19982 ms | 18.7x |
+| `float#` array, 1,000 elements | 109 ms | 655 ms | 1696 ms | 1840 ms | 2.6x |
+| `float#` array, 1M elements | 110 ms | 676 ms | 1589 ms | 1622 ms | 2.4x |
+| `int64_u` array, 1,000 elements | 208 ms | 491 ms | 1598 ms | 1566 ms | 3.2x |
+| `int64_u` array, 1M elements | 209 ms | 497 ms | 12370 ms | 12931 ms | 24.9x |
+
+The speedup is against the faster of the two `wasm_of_ocaml` builds.
+
+Each loop runs once inside `main`, so V8 keeps it in its baseline compiler. With TurboFan forced (`--no-liftoff --wasm-inlining-ignore-call-counts`), the mixed-record test at 1,000 records takes 334 ms, against 4466 ms for the faster `wasm_of_ocaml` build and 400 ms for native.
 
 ## Quickstart
 
-### Install
+You need:
 
-#### Binaryen
+- OxCaml `5.4.0-ox19`. Set `OX` to its install prefix. The tests also need the `wasm_of_ocaml` that OxCaml can build, to compare against it.
+- [Binaryen] (`wasm-opt`, `wasm-as`, `wasm-merge`, `wasm-metadce`) in your path.
+- Node 26.
 
-You need `wasm-merge` in your path. The build is tested with [Binaryen] 132:
+Build the compiler and its runtime:
 
 ```shell-session
-$ npm install --global binaryen@132.0.0
+$ export OX=/path/to/oxcaml-5.4.0-ox19
+$ wasox/build.sh
 ```
 
-#### OCaml
-
-Wasocaml only produces Wasm, so a native OCaml 5.5.2 has to build it. Its `ocamlopt` must be in your path, for example from an opam switch:
+Compile a file. The Wasm module goes to `_wasox/` next to the source, away from the native `.cmi` and `.cmx` files:
 
 ```shell-session
-$ opam switch create 5.5.2
-```
-
-#### Wasocaml
-
-You can now build and install Wasocaml:
-
-```shell-session
-$ ./configure --enable-flambda --prefix="$HOME/wasocaml"
-$ make
-$ make installcross
-```
-
-Keep `$HOME/wasocaml/bin` out of your path: its `ocamlopt` has the same name as the native one.
-
-### Usage
-
-The compiler writes the Wasm program to the file that `-o` names, and its text format next to it:
-
-```shell-session
-$ ~/wasocaml/bin/ocamlopt -O3 file.ml -o file.wasm
-$ ls file.wa*
+$ wasox/wasoxc file.ml
+$ ls _wasox
 file.wasm file.wat
 ```
 
-Run the program with Node, from this repository. Node 22 is enough, except for programs that use effects, which need Node 25 or later:
+Link units against the runtime and run the program:
 
 ```shell-session
-$ node wasm/test/main_node.mjs path/to/file.wasm
+$ wasox/runtime/link.sh _wasox/file.wasm out/file.js
+$ node out/file.js
 ```
 
-The `.o`, `.a` and `.cmxs` files are empty. Build tools expect them, and Wasm does not need them.
-
-Two settings change the output:
-
-- `WASM_OPT` in the environment gives the options for `wasm-opt`, which are `-O2` by default. `WASM_OPT=0` skips it: programs link in about two thirds of the time, but are larger and slower.
-- `-S` also writes the Wasm text of each module, such as `file.cmx.wat` for `file.ml`.
+`WASM_OPT=0` assembles each unit without optimising it.
 
 ### Tests
 
-`check.sh` compiles each program in `wasm/test` and `wasm/test/regress` with Wasocaml and with the native `ocamlopt` in your path, then compares their output and exit code. It also runs OCaml's own tests of effects, so it needs Node 25 or later. `wasm/test/regress/melange` holds tests from [Melange]:
+`wasox/test/check.sh` builds each test natively with OxCaml, with Wasoxcaml, and with `-target wasm_of_ocaml` with and without `-link-jsir`. It then compares the output, standard error and exit code of every build. A test given as `name:arg` runs with that argument:
 
 ```shell-session
-$ wasm/test/check.sh -o ~/wasocaml/bin/ocamlopt
+$ wasox/test/check.sh fib floatloop:1000 mixed:1000
 ```
 
-### Known gaps
+`wasox/test/fl/check.sh` compiles hand-written Flambda 2 terms and checks the emitter on cases that OCaml source does not reach easily.
 
-- `int` has 31 bits and `nativeint` has 32, as on a 32-bit system. The compiler warns about constants that do not fit, and wraps them.
-- `int_of_float` of a number that does not fit 64 bits, and shifts by more than the size of the integer, give other results than native code. OCaml leaves both unspecified.
-- Effects use JavaScript promise integration, so they need Node 25 or Chrome 137. Programs that use them cannot recurse as deeply in a browser: each fiber, and the main program, has a stack of about 1 MB. Their start code is the export `main`, which the host must call, as `host.mjs` does.
-- Each live fiber has its own stack in the JavaScript engine. 100,000 live fibers take about 650 MB in Node, and two memory mappings each: past the `vm.max_map_count` of Linux, Node aborts. With the common limit of 65530, that is about 32,000 live fibers.
-- `Domain.spawn` is not supported, and raises an exception. Mutexes, atomics and domain-local storage work, for the one domain that exists.
-- Files, standard input, Marshal and signal handlers are not supported. Their functions raise an exception.
-- The only Bigarrays supported are those that `Random` needs: one dimension, `int64`, C layout. Creating any other raises an exception, and so do `sub` and the functions of `Genarray` that read, write or reshape.
-- Programs that need their own C code, Unix or threads do not link. The options `-pack` and `-output-obj` are not supported.
-- Backtraces are empty.
-- `ocamlopt -config` describes the machine that runs the compiler, not Wasm: it gives 63 for `int_size`.
-- `Stack_overflow` cannot be caught: V8 does not let Wasm catch it. In Node, `wasm/test/main_node.mjs` gives a stack of 1 GB, as native OCaml 5 does, and reports an overflow as native does. Deep recursion, as in `wasm/test/kb.ml`, needs more stack than a browser gives by default.
-- The npm build of `wasm-opt` can run out of stack on a function with a chain of more than about 300 definitions that use each other. Set `WASM_OPT=0` to link such a program.
-- Weak references and ephemerons keep their values alive, and finalisers never run.
-- `1. ** nan` is `1.`, where native code gives `nan`.
-- Some float functions differ from native code in the last digits, by at most 4 units in the last place in our samples. `%f`, `%e` and `%g` print `nan` without a sign.
-- There is no way to bind JavaScript functions.
-- A program in a browser has no environment variables. `wasm/test/index.html` is tested by hand in Chromium only.
+## Known gaps
 
-### Publications & talks
+- There is no standard library yet. Programs compile with `-nopervasives` and declare the primitives they use, as `wasox/test/prelude.ml` does.
+- There is no install step or opam package. The compiler runs from the `wasox/` directory.
+- Effects are not supported.
+- `vec128` values are emitted as `v128`, but SIMD is untested.
+- `local_` values are allocated on the heap.
+- The benchmarks are micro-benchmarks. Larger OxCaml programs, such as n-body with `float#` records and a ray tracer with unboxed vectors, come next.
 
-#### Publications
+## References
 
-- [Wasocaml: compiling OCaml to WebAssembly]
-
-#### Talks
-
-- [Wasm GC meeting] - January 2023 - Online
-- [Foundations of WebAssembly (Dagstuhl Seminar 23101)] - March 2023 - Dagstuhl (Germany)
-- [IFL'23] - August 2023 - Braga (Portugal)
-- [ICFP ML track] - September 2023 - Seattle (U.S.)
-- [Wasm Research Day] - October 2023 - Munich (Germany) (accepted but we retracted to let the wasm\_of\_ocaml people present their work)
+- [Wasocaml], OCamlPro's OCaml-to-Wasm-GC compiler built on Flambda 1, and its paper [Wasocaml: compiling OCaml to WebAssembly].
+- [wasm_of_ocaml], which OxCaml's own Wasm target uses, and the baseline in the benchmarks.
 
 [Binaryen]: https://github.com/WebAssembly/binaryen
-[Foundations of WebAssembly (Dagstuhl Seminar 23101)]: https://drops.dagstuhl.de/storage/04dagstuhl-reports/volume13/issue03/DagRep.13.3/DagRep.13.3.pdf#subsection.3.2
-[ICFP ML track]: https://invidious.zapashcanon.fr/watch?v=i8PQXQ6a22Q
-[IFL'23]: https://ifl23.github.io/accepted_papers.html
-[Melange]: https://github.com/melange-re/melange
-[OCaml]: https://ocaml.org
-[Wasm]: https://webassembly.org
+[OxCaml]: https://github.com/oxcaml/oxcaml
 [Wasm-GC]: https://github.com/WebAssembly/gc
-[Wasm GC meeting]: https://github.com/WebAssembly/meetings/blob/main/gc/2023/GC-01-10.md
-[Wasm Research Day]: https://www.cs.cmu.edu/wrc/wrc-events
+[wasm_of_ocaml]: https://github.com/ocsigen/js_of_ocaml
+[Wasocaml]: https://github.com/OCamlPro/wasocaml
 [Wasocaml: compiling OCaml to WebAssembly]: https://inria.hal.science/hal-04311345
-[OCamlPro/wasocaml]: https://github.com/OCamlPro/wasocaml
