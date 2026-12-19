@@ -8,6 +8,9 @@ external size : 'a -> int = "%obj_size"
 external field : 'a -> int -> 'b = "%obj_field"
 external set_field : 'a -> int -> 'b -> unit = "%obj_set_field"
 external hash : int -> int -> int -> 'a -> int = "caml_hash_exn"
+external i32 : int -> int32 = "%int32_of_int"
+external i64 : int -> int64 = "%int64_of_int"
+external native : int -> nativeint = "%nativeint_of_int"
 external compare : 'a -> 'a -> int = "%compare"
 external equal : 'a -> 'a -> bool = "%equal"
 external notequal : 'a -> 'a -> bool = "%notequal"
@@ -51,6 +54,7 @@ let () =
   print_int ((dup g) 5 6);
   let m = { id = n; f = #2.5 } in
   print_int (obj_tag m);
+  print_int (try compare m { id = n; f = #1.5 } with Invalid_argument _ -> 42);
   print_int (obj_tag { x = 1.5; y = float_of_int n });
   let s = Some (n, n) in
   let s' = dup s in
@@ -64,6 +68,13 @@ let () =
   print_int (size b);
   print_int (hash 10 100 0 { a = n; b = "hello"; c = Some 7 });
   print_int (hash 10 100 0 (n, "x"));
+  print_int (hash 10 100 0 (float_of_int n));
+  print_int (hash 10 100 0 (i32 (n - 7)));
+  print_int (hash 10 100 0 (i64 (n - 7)));
+  print_int (hash 10 100 0 (native (n - 7)));
+  print_int (compare (Some (i32 n)) (Some (i32 7)));
+  print_int (compare (Some (i64 n)) (Some (i64 7)));
+  print_int (compare (Some (native n)) (Some (native (n - 1))));
   let cnt = { c = 0 } in
   let l = lazy (cnt.c <- cnt.c + 1; n * 3) in
   print_int (obj_tag l);

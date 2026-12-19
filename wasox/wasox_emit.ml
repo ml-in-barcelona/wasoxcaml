@@ -662,32 +662,20 @@ let once name f =
 
 let box_type (b : K.Boxable_number.t) =
   match b with
-  | Naked_float -> "$float", F64, None
-  | Naked_float32 -> "$float32", F32, Some "float32_ops"
-  | Naked_int32 -> "$int32", I32, Some "int32_ops"
-  | Naked_int64 -> "$int64", I64, Some "int64_ops"
-  | Naked_nativeint -> "$int64", I64, Some "nativeint_ops"
-  | Naked_vec128 -> "$vec128", V128, None
+  | Naked_float -> "$float", F64
+  | Naked_float32 -> "$float32", F32
+  | Naked_int32 -> "$int32", I32
+  | Naked_int64 -> "$int64", I64
+  | Naked_nativeint -> "$nativeint", I64
+  | Naked_vec128 -> "$vec128", V128
   | Naked_vec256 | Naked_vec512 | Naked_mask ->
     unsupported "boxed vectors wider than 128 bits"
 
-let box st (ty, r, ops) =
-  match ops with
-  | None -> ins st "struct.new %s" ty
-  | Some ops ->
-    let f = "$box_" ^ ops in
-    once f (fun () ->
-        Printf.bprintf buf_imports
-          "  (import \"env\" \"%s\" (global $%s (ref $custom_operations)))\n" ops ops;
-        Printf.bprintf buf_funcs
-          "  (func %s (param %s) (result (ref eq))\n\
-          \    (struct.new %s (global.get $%s) (local.get 0)))\n"
-          f (wasm_type r) ty ops);
-    ins st "call %s" f
+let box st (ty, _) = ins st "struct.new %s" ty
 
-let unbox st (ty, _, ops) =
+let unbox st (ty, _) =
   ins st "ref.cast (ref %s)" ty;
-  ins st "struct.get %s %d" ty (if ops = None then 0 else 1)
+  ins st "struct.get %s 0" ty
 
 let uniform_box : repr -> _ = function
   | Ref | Int -> assert false
@@ -1022,12 +1010,12 @@ let primitive st env (p : P.t) : repr option =
     ins st "i64.extend_i32_u";
     Some Int
   | Unary (Unbox_number b, x) ->
-    let (_, r, _) as bt = box_type b in
+    let (_, r) as bt = box_type b in
     push_simple st env x Ref;
     unbox st bt;
     Some r
   | Unary (Box_number (b, _), x) ->
-    let (_, r, _) as bt = box_type b in
+    let (_, r) as bt = box_type b in
     push_simple st env x r;
     box st bt;
     Some Ref
@@ -1804,7 +1792,8 @@ and apply st env a =
       in
       let params = reprs_of_arity (Apply_expr.args_arity a) in
       let results = reprs_of_arity (Apply_expr.return_arity a) in
-      let i32_result = List.mem name Wasox_runtime.i32_results in
+      let operation = Wasox_runtime.operation name in
+      let i32_result = operation = Compare in
       let dummy =
         match name, Apply_expr.continuation a with
         | "caml_alloc_dummy_mixed", Return k -> Continuation.Map.find_opt k !dummy_conts
@@ -1828,7 +1817,7 @@ and apply st env a =
         args (repr_opts_of_arity (Apply_expr.args_arity a));
       let fname = "$" ^ sanitize name in
       let import_type r = if r = Ref then "(ref eq)" else wasm_type r in
-      if not (List.mem name Wasox_runtime.provided || Hashtbl.mem imports name)
+      if not (operation = Inline || Hashtbl.mem imports name)
       then (
         Hashtbl.add imports name ();
         Printf.bprintf buf_imports "  (import \"env\" \"%s\" (func %s%s%s))\n" name
@@ -1845,7 +1834,13 @@ and apply st env a =
         | true, [ Int ] -> " i64.extend_i32_s"
         | _ -> ""
       in
-      if needs_caml_c_call && not (List.mem name Wasox_runtime.provided)
+      let may_raise =
+        match operation with
+        | Inline -> false
+        | Compare | Raising | Copy -> true
+        | Arity | External -> needs_caml_c_call
+      in
+      if may_raise
       then "call " ^ raising_import ~post fname (List.map import_type params) results, results, true, None
       else "call " ^ fname ^ post, results, false, None)
     | _ -> unsupported "indirect, method and effect calls"
@@ -2033,7 +2028,7 @@ let registrations unit_name =
         if String.starts_with ~prefix:"$closure_" n
         then
           match int_of_string_opt (String.sub n 9 (String.length n - 9)) with
-          | Some k when k >= 5 -> (n, k) :: acc
+          | Some k when k >= 2 -> (n, k) :: acc
           | _ -> acc
         else acc)
       on_demand []
@@ -2120,7 +2115,6 @@ let unit ~output ~layouts ~code ~reachable flambda_unit =
   output_string oc (Buffer.contents buf_types);
   output_string oc (Buffer.contents buf_imports);
   output_string oc reg_decls;
-  output_string oc Wasox_runtime.imports;
   output_string oc (Buffer.contents buf_globals);
   output_string oc Wasox_runtime.funcs;
   output_string oc (Buffer.contents buf_funcs);
