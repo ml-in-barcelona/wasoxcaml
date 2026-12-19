@@ -35,10 +35,17 @@ let () =
   Clflags.set_o3 ();
   let src, output_prefix =
     match List.tl (Array.to_list Sys.argv) with
-    | ["-tag-module"] -> print_string Wasox_runtime.tag_module; exit 0
+    | ["-runtime"] -> Wasox_runtime.emit (); exit 0
+    | "-registrations" :: names ->
+      List.iter (fun name ->
+          match Wasox_runtime.operation name with
+          | Copy -> print_endline "register_copy"
+          | Arity -> print_endline "register_arity"
+          | Inline | Compare | Raising | External -> ()) names;
+      exit 0
     | ["-opaque"; src; out] -> Clflags.opaque := true; src, out
     | [src; out] -> src, out
-    | _ -> prerr_endline "usage: wasox.exe [-opaque] SRC OUTPUT_PREFIX | wasox.exe -tag-module"; exit 2
+    | _ -> prerr_endline "usage: wasox.exe [-opaque] SRC OUTPUT_PREFIX | wasox.exe -runtime"; exit 2
   in
   Clflags.no_cwd := true;
   Clflags.include_dirs := [{ path = Filename.dirname output_prefix; cmx_guaranteed = false }];

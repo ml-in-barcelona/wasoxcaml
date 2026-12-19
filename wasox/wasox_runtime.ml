@@ -5,9 +5,16 @@ let provided =
     "caml_make_untagged_int16_vect"; "caml_make_untagged_int8_vect";
     "caml_make_unboxed_vec128_vect" ]
 
-let i32_results =
-  [ "caml_compare"; "caml_equal"; "caml_notequal"; "caml_lessthan"; "caml_lessequal";
-    "caml_greaterthan"; "caml_greaterequal" ]
+type operation = Inline | Compare | Copy | Arity | Raising | External
+
+let operation = function
+  | "caml_compare" | "caml_equal" | "caml_notequal" | "caml_lessthan"
+  | "caml_lessequal" | "caml_greaterthan" | "caml_greaterequal" -> Compare
+  | "caml_obj_dup" | "caml_obj_with_tag" | "caml_update_dummy" -> Copy
+  | "caml_is_last_arg" -> Arity
+  | "caml_int_of_string" | "caml_create_bytes" | "caml_with_async_exns"
+  | "caml_ba_create" | "caml_ba_get_1" | "caml_sys_open" | "caml_hash_exn" -> Raising
+  | name -> if List.mem name provided then Inline else External
 
 let padded =
   [ "$int8_array", 8, 16, "caml_make_untagged_int8_vect";
@@ -24,22 +31,12 @@ let types =
   (type $float (struct (field f64)))
   (type $float_array (array (mut f64)))
   (type $large (struct (field i64)))
-  (type $compare (func (param (ref eq)) (param (ref eq)) (param i32) (result i32)))
-  (type $hash (func (param (ref eq)) (result i32)))
-  (type $fixed_length (struct (field i32) (field i32)))
-  (type $serialize (func (param (ref eq)) (param (ref eq)) (result i32) (result i32)))
-  (type $deserialize (func (param (ref eq)) (result (ref eq)) (result i32)))
-  (type $dup (func (param (ref eq)) (result (ref eq))))
-  (type $custom_operations
-    (struct (field (ref $bytes)) (field (ref null $compare)) (field (ref null $compare))
-      (field (ref null $hash)) (field (ref null $fixed_length)) (field (ref null $serialize))
-      (field (ref null $deserialize)) (field (ref null $dup))))
-  (type $custom (sub (struct (field (ref $custom_operations)))))
-  (type $int32 (sub final $custom (struct (field (ref $custom_operations)) (field i32))))
-  (type $int64 (sub final $custom (struct (field (ref $custom_operations)) (field i64))))
-  (type $float32 (sub final $custom (struct (field (ref $custom_operations)) (field f32))))
   (type $apply1 (func (param eqref eqref) (result eqref eqref)))
   (rec
+    (type $int32 (struct (field i32)))
+    (type $int64 (struct (field i64)))
+    (type $nativeint (struct (field i64)))
+    (type $float32 (struct (field f32)))
     (type $mixed (sub (struct (field i32))))
     (type $vec128 (struct (field v128)))
     (type $float32_array (array (mut f32)))
@@ -54,8 +51,6 @@ let types =
     (type $pap (sub final $closure
       (struct (field (ref $apply1)) (field (ref $closure)) (field (ref $block))))))
 |}
-
-let imports = ""
 
 let funcs =
   {|  (func $box_int (param $x i64) (result eqref)
@@ -192,4 +187,66 @@ let funcs =
     (ref.i31 (global.get $oo_id)))
 |}
 
-let tag_module = "(module\n" ^ types ^ imports ^ funcs ^ "  (export \"get_tag\" (func $get_tag)))\n"
+let literal s =
+  Printf.sprintf "(array.new_fixed $bytes %d%s)" (String.length s)
+    (String.concat "" (List.init (String.length s)
+       (fun i -> Printf.sprintf " (i32.const %d)" (Char.code s.[i]))))
+
+let emit () =
+  let fragment file =
+    print_string (In_channel.with_open_bin ("runtime/" ^ file ^ ".wat") In_channel.input_all)
+  in
+  print_endline "(module";
+  print_string types;
+  fragment "imports";
+  print_string funcs;
+  List.iteri (fun i name ->
+      Printf.printf {|  (global $%s (export "caml_exn_%s") (ref eq)
+    (array.new_fixed $block 3 (ref.i31 (i32.const 248)) %s (ref.i31 (i32.const %d))))
+|} name name (literal name) (-1 - i))
+    [ "Out_of_memory"; "Sys_error"; "Failure"; "Invalid_argument"; "End_of_file";
+      "Division_by_zero"; "Not_found"; "Match_failure"; "Stack_overflow"; "Sys_blocked_io";
+      "Assert_failure"; "Undefined_recursive_module"; "Out_of_fibers" ];
+  List.iter (fun (id, message) ->
+      Printf.printf "  (global $%s (ref $bytes) %s)\n" id (literal message))
+    [ "uncaught", "Printexc.handle_uncaught_exception"; "at_exit", "Pervasives.do_at_exit";
+       "bad_copy", "Obj.dup"; "bad_block", "Obj.new_block"; "functional", "compare: functional value";
+       "compare_mixed", "compare: mixed block value"; "hash_mixed", "hash: mixed block value";
+      "bad_number", "int_of_string"; "bad_length", "Bytes.create"; "bad_index", "index out of bounds";
+      "bad_ba", "Bigarray.create"; "bad_format", "format_int";
+      "bad_flags", "open: unsupported flags"; "no_spawn", "Domain.spawn is not supported";
+      "unsupported_value", "output_value: unsupported value"; "bad_value", "input_value: ill-formed message";
+      "bad_digest", "Blake2" ];
+  fragment "core";
+  fragment "callbacks";
+  fragment "objects";
+  print_endline "  (func $clone_array (param $a (ref array)) (result (ref eq))
+    (local $n i32) (local $b (ref array))
+    (local.set $n (array.len (local.get $a)))";
+  List.iter (fun ty ->
+      Printf.printf {|    (if (ref.test (ref %s) (local.get $a))
+      (then
+        (local.set $b (array.new_default %s (local.get $n)))
+        (array.copy %s %s (ref.cast (ref %s) (local.get $b)) (i32.const 0)
+          (ref.cast (ref %s) (local.get $a)) (i32.const 0) (local.get $n))
+        (return (local.get $b))))
+|} ty ty ty ty ty ty)
+    (["$bytes"; "$float_array"; "$int_array"; "$int64_array"; "$nativeint_array"; "$vec128_array"]
+     @ List.map (fun (ty, _, _, _) -> ty) padded);
+  print_endline "    (call $invalid (global.get $bad_copy)) (unreachable))";
+  fragment "compare";
+  List.iter (fun (name, predicate) ->
+      Printf.printf {|  (func (export "caml_%s") (param (ref eq) (ref eq)) (result i32)
+    (local $order i32)
+    (local.set $order (call $order (local.get 0) (local.get 1) (i32.const 0)))
+    (if (i32.eq (local.get $order) (i32.const 2)) (then (return (i32.const %d))))
+    (i32.%s (local.get $order) (i32.const 0)))
+|} name (if name = "notequal" then 1 else 0) predicate)
+    ["equal", "eq"; "notequal", "ne"; "lessthan", "lt_s"; "lessequal", "le_s";
+     "greaterthan", "gt_s"; "greaterequal", "ge_s"];
+  fragment "hash";
+  fragment "bytes";
+  fragment "channels";
+  fragment "marshal";
+  fragment "blake2";
+  print_endline ")"
