@@ -1,31 +1,31 @@
-link:parsetree.mli[Parsetree] and link:asttypes.mli[Asttypes]::
+**[Parsetree](parsetree.mli) and [Asttypes](asttypes.mli)**\
 Parsetree is an Abstract Syntax Tree (AST) representation of OCaml
 source code. It is well annotated with examples and is a recommended
 read before any further exploration of the compiler.
 
-link:location.mli[Location]:: This module contains utilities
+**[Location](location.mli)**: This module contains utilities
 related to locations and error handling. In particular, it contains
 handlers that are used for all the error reporting in the compiler.
 
-link:parser.mly[parser.mly]:: This file contains the grammar used to
+**[parser.mly](parser.mly)**: This file contains the grammar used to
 generated the parser -- using the
-link:https://gallium.inria.fr/~fpottier/menhir/[menhir] parser
+[menhir](https://gallium.inria.fr/~fpottier/menhir/) parser
 generator, which is an external tool that you need to install if you
 wish to modify the parser.
 
-== Working on the parser grammar
+## Working on the parser grammar
 
 To avoid depending on an external tool, the compiler build system does
-not rebuild the parser from the source grammar link:parser.mly[] each
+not rebuild the parser from the source grammar [parser.mly](parser.mly) each
 time. It works from a versioned copy of the generated parser stored
 in the `boot/menhir` subdirectory.
 
-If you change link:parser.mly[], you need to run the `promote-menhir`
+If you change [parser.mly](parser.mly), you need to run the `promote-menhir`
 target of the root Makefile to rebuild the compiler parser. See
-link:../Makefile.menhir[] for the details of the various
+[../Makefile.menhir](../Makefile.menhir) for the details of the various
 Menhir-related targets and their use.
 
-=== Testing the grammar
+### Testing the grammar
 
 The root Makefile contains a `build-all-asts` target that will build,
 for each source `.ml` or `.mli` file in the repository, a `.ml.ast` or
@@ -34,10 +34,9 @@ for each source `.ml` or `.mli` file in the repository, a `.ml.ast` or
 This rule is rather slow to run, and can safely be run in parallel, so
 we recommend using `-j` (without a number) to maximize parallelism:
 
-[source,sh]
-----
+```sh
 make -j build-all-asts
-----
+```
 
 Finally, the 'list-all-asts' target lists all such '.ast' files.
 
@@ -57,8 +56,7 @@ those that should not modify the parsed AST at all:
    completely (unless you plan to check further changes) -- you can
    run `make clean-all-asts` to remove them.
 
-[source,sh]
-----
+```sh
 # save pre-change ASTs
 make -j build-all-asts
 make list-all-asts | xargs git add
@@ -76,4 +74,4 @@ make list-all-asts | xargs git reset HEAD
 
 # remove the files (if no further parser change planned)
 make list-all-asts | xargs rm
-----
+```

@@ -959,8 +959,8 @@ FLEXDLL_MANIFEST = default$(filter-out _i386,_$(ARCH)).manifest
 
 DOC_FILES=\
   Changes \
-  README.adoc \
-  README.win32.adoc \
+  README.md \
+  README.win32.md \
   LICENSE
 
 # Run all tests
@@ -3122,7 +3122,7 @@ Makefile.config Makefile.build_config: config.status
 config.status:
 	@echo "Please refer to the installation instructions:"
 	@echo "- In file INSTALL for Unix systems."
-	@echo "- In file README.win32.adoc for Windows systems."
+	@echo "- In file README.win32.md for Windows systems."
 	@echo "On Unix systems, if you've just unpacked the distribution,"
 	@echo "something like"
 	@echo "  ./configure"

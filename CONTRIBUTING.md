@@ -9,9 +9,9 @@ in a pull request.
 
 This document assumes that you have a patch against the sources of the
 compiler distribution, that you wish to submit to the OCaml
-maintainers upstream. See [INSTALL.adoc](INSTALL.adoc) for details on
+maintainers upstream. See [INSTALL.md](INSTALL.md) for details on
 how to build the compiler distribution from sources. See
-[HACKING.adoc](HACKING.adoc) for details on how to modify the sources.
+[HACKING.md](HACKING.md) for details on how to modify the sources.
 
 ## Contribution
 
@@ -117,7 +117,7 @@ For more information about when and how new releases are published, see [the rel
 You should not leave trailing whitespace; not have line longer than 80
 columns, not use tab characters (spaces only), and not use non-ASCII
 characters. These typographical rules can be checked with the script
-`tools/check-typo`, see [HACKING.adoc: check-typo](HACKING.adoc#check-typo).
+`tools/check-typo`, see [HACKING.md: check-typo](HACKING.md#check-typo).
 
 Otherwise, there are no strongly enforced guidelines specific to the
 compiler -- and, as a result, the style may differ in the different
@@ -145,7 +145,7 @@ the affected features: regression tests for bug fixes, and correctness
 tests for new features (including corner cases and
 failure cases). Warnings and errors should also be tested.
 
-See [testsuite/HACKING.adoc](testsuite/HACKING.adoc) for details on
+See [testsuite/HACKING.md](testsuite/HACKING.md) for details on
 how to write tests and run the testsuite.
 
 Adding tests is also a way to make sure reviewers see working

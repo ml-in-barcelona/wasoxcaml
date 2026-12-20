@@ -15,7 +15,7 @@
 
 # Developer-only rules, included in Makefile when a Git repository is detected.
 
-# Testing the parser -- see parsing/HACKING.adoc
+# Testing the parser -- see parsing/HACKING.md
 
 SOURCE_FILES=$(shell git ls-files '*.ml' '*.mli' | grep -v boot/menhir/parser)
 

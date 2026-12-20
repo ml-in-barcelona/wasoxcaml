@@ -1,4 +1,4 @@
-= Hacking the compiler 🐫
+# Hacking the compiler 🐫
 
 This document is a work-in-progress attempt to provide useful
 information for people willing to inspect or modify the compiler
@@ -6,81 +6,74 @@ distribution's codebase. Feel free to improve it by sending change
 proposals for it.
 
 If you already have a patch that you would like to contribute to the
-official distribution, please see link:CONTRIBUTING.md[].
+official distribution, please see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-== Your first compiler modification
+## Your first compiler modification
 
 1. Create a new git branch to store your changes.
-+
-[source,sh]
-----
+
+```sh
 git checkout -b my-modification
-----
+```
 Usually, this branch wants to be based on `trunk`. If your changes must be on a
-specific release, use its release branch (*not* the release tag) instead. For
-example, to make a fix for 4.11.1, base your branch on *4.11* (not on *4.11.1*).
+specific release, use its release branch (**not** the release tag) instead. For
+example, to make a fix for 4.11.1, base your branch on **4.11** (not on **4.11.1**).
 The `configure` step for the compiler recognises a development build from the
 `+dev` in the version number (see file `VERSION`), and release tarballs and the tagged Git commits do
 not have this which causes some important development things to be disabled
 (ocamltest and converting C compiler warnings to errors).
 
-2. Consult xref:INSTALL.adoc[] for build instructions. Here is the gist of it:
-+
-[source,sh]
-----
+2. Consult [INSTALL.md](INSTALL.md) for build instructions. Here is the gist of it:
+
+```sh
 ./configure
 make -j 4
-----
+```
 If you are on a release build and need development options, you can add
 `--enable-ocamltest` (to allow running the testsuite) and `--enable-warn-error`
 (so you don't get caught by CI later!).
 
 3. Try the newly built compiler binaries `ocamlc`, `ocamlopt` or their
 `.opt` version. To try the toplevel, use:
-+
-[source,sh]
-----
+
+```sh
 make runtop
-----
+```
 
 4. Hack frenetically and keep rebuilding.
 
 5. Run the testsuite from time to time.
-+
-[source,sh]
-----
+
+```sh
 make tests
-----
+```
 
-6. You did it, Well done! Consult link:CONTRIBUTING.md[] to send your contribution upstream.
+6. You did it, Well done! Consult [CONTRIBUTING.md](CONTRIBUTING.md) to send your contribution upstream.
 
-See also our <<tips,development tips and tricks>>, for example on how to
-<<opam-switch,create an opam switch>> to test your modified compiler.
+See also our [development tips and tricks](#tips), for example on how to
+[create an opam switch](#opam-switch) to test your modified compiler.
 
-== What to do
+## What to do
 
 There is always a lot of potential tasks, both for old and
 newcomers. Here are various potential projects:
 
-* https://github.com/ocaml/ocaml/issues[The OCaml
-  bugtracker] contains reported bugs and feature requests. Some
+- [The OCaml bugtracker](https://github.com/ocaml/ocaml/issues) contains reported bugs and feature requests. Some
   changes that should be accessible to newcomers are marked with the
-  tag link:++https://github.com/ocaml/ocaml/issues?q=is%3Aopen+is%3Aissue+label%3Anewcomer-job++[
-  newcomer-job].
+  tag [newcomer-job](https://github.com/ocaml/ocaml/issues?q=is%3Aopen+is%3Aissue+label%3Anewcomer-job).
 
-* The
-  https://github.com/ocamllabs/compiler-hacking/wiki/Things-to-work-on[OCaml
-  Labs compiler-hacking wiki] contains various ideas of changes to
+- The
+  [OCaml Labs compiler-hacking wiki](https://github.com/ocamllabs/compiler-hacking/wiki/Things-to-work-on) contains various ideas of changes to
   propose, some easy, some requiring a fair amount of work.
 
-* Documentation improvements are always much appreciated, either in
+- Documentation improvements are always much appreciated, either in
   the various `.mli` files or in the official manual
-  (See link:manual/README.md[]). If you invest effort in understanding
+  (See [manual/README.md](manual/README.md)). If you invest effort in understanding
   a part of the codebase, submitting a pull request that adds
   clarifying comments can be an excellent contribution to help you,
   next time, and other code readers.
 
-* The https://github.com/ocaml/ocaml[GitHub project] contains a lot of
+- The [GitHub project](https://github.com/ocaml/ocaml) contains a lot of
   pull requests, many of them being in dire need of a review -- we
   have more people willing to contribute changes than to review
   someone else's change. Picking one of them, trying to understand the
@@ -89,143 +82,142 @@ newcomers. Here are various potential projects:
   contribution process, and it is also an excellent way to get to know
   various parts of the compiler from the angle of a specific aspect or
   feature.
-+
+
 Again, reviewing small or medium-sized pull requests is accessible to
 anyone with OCaml programming experience, and helps maintainers and
 other contributors. If you also submit pull requests yourself, a good
 discipline is to review at least as many pull requests as you submit.
 
-== Structure of the compiler
+## Structure of the compiler
 
 The compiler codebase can be intimidating at first sight. Here are
 a few pointers to get started.
 
-=== Compilation pipeline
+### Compilation pipeline
 
-==== The driver -- link:driver/[]
+#### The driver -- [driver/](driver/)
 
 The driver contains the "main" function of the compilers that drive
 compilation. It parses the command-line arguments and composes the
 required compiler passes by calling functions from the various parts
 of the compiler described below.
 
-==== Parsing -- link:parsing/[]
+#### Parsing -- [parsing/](parsing/)
 
 Parses source files and produces an Abstract Syntax Tree (AST)
-(link:parsing/parsetree.mli[] has lot of helpful comments). See
-xref:parsing/HACKING.adoc[].
+([parsing/parsetree.mli](parsing/parsetree.mli) has lot of helpful comments). See
+[parsing/HACKING.md](parsing/HACKING.md).
 
-The logic for Camlp4 and Ppx preprocessing is not in link:parsing/[],
-but in link:driver/[], see link:driver/pparse.mli[] and
-link:driver/pparse.ml[].
+The logic for Camlp4 and Ppx preprocessing is not in [parsing/](parsing/),
+but in [driver/](driver/), see [driver/pparse.mli](driver/pparse.mli) and
+[driver/pparse.ml](driver/pparse.ml).
 
-==== Typing -- link:typing/[]
+#### Typing -- [typing/](typing/)
 
 Type-checks the AST and produces a typed representation of the program
-(link:typing/typedtree.mli[] has some helpful comments). See
-xref:typing/HACKING.adoc[].
+([typing/typedtree.mli](typing/typedtree.mli) has some helpful comments). See
+[typing/HACKING.md](typing/HACKING.md).
 
-==== The bytecode compiler -- link:bytecomp/[]
+#### The bytecode compiler -- [bytecomp/](bytecomp/)
 
-==== The native compiler -- link:middle_end/[] and link:asmcomp/[]
+#### The native compiler -- [middle_end/](middle_end/) and [asmcomp/](asmcomp/)
 
-=== Runtime system
+### Runtime system
 
 The low-level routines that OCaml programs use during their execution:
 garbage collection, interaction with the operating system
 (IO in particular), low-level primitives to manipulate some OCaml data
 structures, etc. Mostly implemented in C, with some rare bits of
 assembly code in architecture-specific files. The "includes"
-corresponding to the `.c` files are in the link:runtime/caml[]
+corresponding to the `.c` files are in the [runtime/caml](runtime/caml)
 subdirectory.
 
 Some files are only used by bytecode programs, some only used by
 native-compiled programs, but most of the runtime code is
 common. (See `runtime_COMMON_C_SOURCES`, `runtime_BYTECODE_ONLY_C_SOURCES`,
-and `runtime_NATIVE_ONLY_C_SOURCES` in link:Makefile[] for the list of common,
+and `runtime_NATIVE_ONLY_C_SOURCES` in [Makefile](Makefile) for the list of common,
 bytecode-only, and native-only source files.)
 
-See xref:runtime/HACKING.adoc[].
+See [runtime/HACKING.md](runtime/HACKING.md).
 
-=== Libraries
+### Libraries
 
-link:stdlib/[]:: The standard library. Each file is largely
+**[stdlib/](stdlib/)**: The standard library. Each file is largely
 independent and should not need further knowledge.
 
-link:otherlibs/[]:: External libraries such as `unix`, `threads`,
+**[otherlibs/](otherlibs/)**: External libraries such as `unix`, `threads`,
 `dynlink` and `str`.
 
 Instructions for building the full reference manual are provided in
-link:manual/README.md[]. However, if you only modify the documentation
+[manual/README.md](manual/README.md). However, if you only modify the documentation
 comments in `.mli` files in the compiler codebase, you can observe the
 result by running
 
-[source,sh]
-----
+```sh
 make html_doc
-----
+```
 
-and then opening link:./api_docgen/ocamldoc/build/html/libref/index.html[] in a web browser.
+and then opening [./api_docgen/ocamldoc/build/html/libref/index.html](./api_docgen/ocamldoc/build/html/libref/index.html) in a web browser.
 The documentation is located in
-link:./api_docgen/odoc/build/html/libref/index.html[] when `--with-odoc` is
+[./api_docgen/odoc/build/html/libref/index.html](./api_docgen/odoc/build/html/libref/index.html) when `--with-odoc` is
 passed to the configure script.
 
-=== Tools
+### Tools
 
-link:lex/[]:: The `ocamllex` lexer generator.
+**[lex/](lex/)**: The `ocamllex` lexer generator.
 
-link:yacc/[]:: The `ocamlyacc` parser generator. We do not recommend
+**[yacc/](yacc/)**: The `ocamlyacc` parser generator. We do not recommend
 using it for user projects in need of a parser generator. Please
 consider using and contributing to
-link:https://gallium.inria.fr/~fpottier/menhir/[menhir] instead, which
+[menhir](https://gallium.inria.fr/~fpottier/menhir/) instead, which
 has tons of extra features, lets you write more readable grammars, and
 has excellent documentation.
 
-=== Complete file listing
+### Complete file listing
 
-  xref:BOOTSTRAP.adoc[]::        instructions for bootstrapping
-  link:Changes[]::               what’s new with each release
-  link:CONTRIBUTING.md[]::       how to contribute to OCaml
-  xref:HACKING.adoc[]::          this file
-  xref:INSTALL.adoc[]::          instructions for installation
-  link:LICENSE[]::               license and copyright notice
-  link:Makefile[]::              main Makefile
-  link:Makefile.common[]::       common Makefile definitions
-  xref:README.adoc[]::           general information on the compiler distribution
-  xref:README.win32.adoc[]::     general information on the Windows ports of OCaml
-  link:VERSION[]::               version string. Run `make configure` after changing.
-  link:asmcomp/[]::              native-code compiler and linker
-  link:boot/[]::                 bootstrap compiler
-  link:build-aux/[]::            autotools support scripts
-  link:bytecomp/[]::             bytecode compiler and linker
-  link:compilerlibs/[]::         the OCaml compiler as a library
-  link:configure[]::             configure script
-  link:configure.ac[]::          autoconf input file
-  link:debugger/[]::             source-level replay debugger
-  link:driver/[]::               driver code for the compilers
-  link:flexdll/[]::              git submodule -- see xref:README.win32.adoc[]
-  link:lex/[]::                  lexer generator
-  link:man/[]::                  man pages
-  link:manual/[]::               system to generate the manual
-  link:middle_end/[]::           the flambda optimisation phase
-  link:ocamldoc/[]::             documentation generator
-  link:ocamltest/[]::            test driver
-  link:otherlibs/[]::            several additional libraries
-  link:parsing/[]::              syntax analysis -- see xref:parsing/HACKING.adoc[]
-  link:release-info/[]::         documentation and tools to prepare releases
-  link:runtime/[]::              bytecode interpreter and runtime systems
-  link:stdlib/[]::               standard library
-  link:testsuite/[]::            tests -- see xref:testsuite/HACKING.adoc[]
-  link:tools/[]::                various utilities
-  link:toplevel/[]::             interactive system
-  link:typing/[]::               typechecking -- see xref:typing/HACKING.adoc[]
-  link:utils/[]::                utility libraries
-  link:yacc/[]::                 parser generator
+  [BOOTSTRAP.md](BOOTSTRAP.md)::        instructions for bootstrapping
+  [Changes](Changes)::               what’s new with each release
+  [CONTRIBUTING.md](CONTRIBUTING.md)::       how to contribute to OCaml
+  [HACKING.md](HACKING.md)::          this file
+  [INSTALL.md](INSTALL.md)::          instructions for installation
+  [LICENSE](LICENSE)::               license and copyright notice
+  [Makefile](Makefile)::              main Makefile
+  [Makefile.common](Makefile.common)::       common Makefile definitions
+  [README.md](README.md)::           general information on the compiler distribution
+  [README.win32.md](README.win32.md)::     general information on the Windows ports of OCaml
+  [VERSION](VERSION)::               version string. Run `make configure` after changing.
+  [asmcomp/](asmcomp/)::              native-code compiler and linker
+  [boot/](boot/)::                 bootstrap compiler
+  [build-aux/](build-aux/)::            autotools support scripts
+  [bytecomp/](bytecomp/)::             bytecode compiler and linker
+  [compilerlibs/](compilerlibs/)::         the OCaml compiler as a library
+  [configure](configure)::             configure script
+  [configure.ac](configure.ac)::          autoconf input file
+  [debugger/](debugger/)::             source-level replay debugger
+  [driver/](driver/)::               driver code for the compilers
+  [flexdll/](flexdll/)::              git submodule -- see [README.win32.md](README.win32.md)
+  [lex/](lex/)::                  lexer generator
+  [man/](man/)::                  man pages
+  [manual/](manual/)::               system to generate the manual
+  [middle_end/](middle_end/)::           the flambda optimisation phase
+  [ocamldoc/](ocamldoc/)::             documentation generator
+  [ocamltest/](ocamltest/)::            test driver
+  [otherlibs/](otherlibs/)::            several additional libraries
+  [parsing/](parsing/)::              syntax analysis -- see [parsing/HACKING.md](parsing/HACKING.md)
+  [release-info/](release-info/)::         documentation and tools to prepare releases
+  [runtime/](runtime/)::              bytecode interpreter and runtime systems
+  [stdlib/](stdlib/)::               standard library
+  [testsuite/](testsuite/)::            tests -- see [testsuite/HACKING.md](testsuite/HACKING.md)
+  [tools/](tools/)::                various utilities
+  [toplevel/](toplevel/)::             interactive system
+  [typing/](typing/)::               typechecking -- see [typing/HACKING.md](typing/HACKING.md)
+  [utils/](utils/)::                utility libraries
+  [yacc/](yacc/)::                 parser generator
 
-[#tips]
-== Development tips and tricks
+<a id="tips"></a>
+## Development tips and tricks
 
-=== Keep merge commits when merging and cherry-picking GitHub PRs
+### Keep merge commits when merging and cherry-picking GitHub PRs
 
 Having the GitHub PR number show up in the git log is very useful for
 later triaging. We recently disabled the "Rebase and merge" button,
@@ -237,61 +229,57 @@ possible. (Picking a merge commit typically requires the `-m 1`
 option.) You should also use the `-x` option to include the hash of
 the original commit in the commit message.
 
-[source,sh]
-----
+```sh
 git cherry-pick -x -m 1 <merge-commit-hash>
-----
+```
 
-=== Code style
+### Code style
 
 Keep the style of the code you’re modifying. We don’t enforce the use of
 automated formatters. For OCaml code,
-https://github.com/OCamlPro/ocp-indent[ocp-indent] has been used.
-We use https://editorconfig.org/[EditorConfig] for simple styling. Lots of
+[ocp-indent](https://github.com/OCamlPro/ocp-indent) has been used.
+We use [EditorConfig](https://editorconfig.org/) for simple styling. Lots of
 editors support EditorConfig
-https://editorconfig.org/#pre-installed[out-of-the-box], or with
-https://editorconfig.org/#download[plugins].
+[out-of-the-box](https://editorconfig.org/#pre-installed), or with
+[plugins](https://editorconfig.org/#download).
 
-[#opam-switch]
-=== Testing with opam
+<a id="opam-switch"></a>
+### Testing with opam
 
 If you are working on a development version of the compiler, you can create an
 opam switch from it by running the following from the development repository:
 
-[source,sh]
------
+```sh
 opam switch create . --empty
 opam install .
------
+```
 
 If you want to test someone else's development version from a public
 git repository, you can build a switch directly (without cloning their
 work locally) by pinning:
 
-[source,sh]
-----
+```sh
 opam switch create my-switch-name --empty
 opam pin add ocaml-variants "git+https://$REPO#branch"
-----
+```
 
-==== Incremental builds with opam
+#### Incremental builds with opam
 
 This section documents some tips to speed up your workflow when you need to
 alternate between testing your branch and patching the compiler.
 We'll assume that you're currently in a clone of the compiler's source code.
 
-===== Initial setup
+##### Initial setup
 
 For the rest of the section to work, you'll need your compiler to be
 configured in the same way as opam would have configured it. The simplest
 way is to run the normal commands for the switch initialization, with the extra
 `--inplace-build` flag:
 
-[source,sh]
------
+```sh
 opam switch create . --empty
 opam install . --inplace-build
------
+```
 
 However, if you need specific configuration options, you can also configure it
 manually, as long as you make sure that the configuration prefix is the one
@@ -299,24 +287,22 @@ where opam would install the compiler.
 You will then need to install the compiler, either from the working directory
 (that you must build yourself) or using the regular sandboxed builds.
 
-[source,sh]
------
+```sh
 # Example with regular opam build
 opam switch create . --empty
 opam install .
 ./configure --prefix=$(opam var prefix) # put extra configuration args here
------
+```
 
-[source,sh]
------
+```sh
 # Example with installation from the current directory
 opam switch create . --empty
 ./configure --prefix=$(opam var prefix) # put extra configuration args here
 make -j
 opam install . --assume-built
------
+```
 
-===== Basic workflow
+##### Basic workflow
 
 We will assume that the workflow alternates between work on the compiler and
 external (opam-related) commands.
@@ -330,22 +316,21 @@ working on the compiler to using the compiler. The basic way to do this is to
 run `opam install .` again, but this will recompile the compiler from scratch
 and also trigger a recompilation of all the packages in the switch.
 
-===== Using `opam-custom-install`
+##### Using `opam-custom-install`
 
 The `opam-custom-install` plugin allows you to install a package using a custom
 command instead of the package-supplied one. It can be installed following
-instructions https://gitlab.ocamlpro.com/louis/opam-custom-install[here].
+instructions [here](https://gitlab.ocamlpro.com/louis/opam-custom-install).
 
 In our case, we need to build the compiler, and when we've built everything
 that we need then we run `opam custom-install ocaml-variants -- make install`.
 This will make opam remove the previously installed version of the compiler
 (if any), then install the new one in its stead.
 
-[source,sh]
------
+```sh
 # reinstall the compiler, and rebuild all opam packages
 opam custom-install ocaml-variants -- make install
------
+```
 
 Since most opam packages depend on the compiler, this will trigger a
 reinstallation of all the packages in the switch.
@@ -356,11 +341,10 @@ There are no checks that it's safe to do so, so if your patch ends up
 changing even slightly one of the core libraries' files, you will likely
 get inconsistent assumptions errors later.
 
-[source,sh]
------
+```sh
 # reinstall the compiler, leaving the opam packages untouched -- unsafe!
 opam custom-install --no-recompilations ocaml-variants -- make install
------
+```
 
 Note about the first installation:
 When you start from an empty switch, and install a compiler (in our case,
@@ -376,8 +360,7 @@ instructions. You can get around this by running
 and just before the `opam install ocaml command`.
 Full example:
 
-[source,sh]
------
+```sh
 opam switch create . --empty
 ./configure --prefix=$(opam var prefix) --disable-ocamldoc --disable-ocamltest
 make world && make opt
@@ -385,7 +368,7 @@ opam custom-install ocaml-variants -- make install
 opam reinstall --forget-pending --yes
 opam install ocaml
 # You now have a working switch, in which you can start installing packages
------
+```
 
 One advantage of this plugin over a plain `make install` is that it
 correctly tracks the files associated with the compiler, so if your
@@ -400,7 +383,7 @@ with the native versions (to get quickly to a state where a bug appears),
 then clean your working directory and start building bytecode tools only
 for the actual debugging phase.
 
-===== Without `opam-custom-install`
+##### Without `opam-custom-install`
 
 You can achieve some improvements using built-in opam commands.
 
@@ -415,32 +398,32 @@ You can also run `make install` manually, which will not trigger a
 recompilation, but will not remove the previous version either and can
 mess with opam's tracking of installed files.
 
-=== Useful Makefile targets and options
+### Useful Makefile targets and options
 
-Besides the targets listed in xref:INSTALL.adoc[] for build and
+Besides the targets listed in [INSTALL.md](INSTALL.md) for build and
 installation, the following targets may be of use:
 
-`make runtop` :: builds and runs the ocaml toplevel of the distribution
+**`make runtop`**: builds and runs the ocaml toplevel of the distribution
                           (optionally uses `rlwrap` for readline+history support)
                           (use `make runtop-with-otherlibs` if you need `Unix` or other
                            `otherlibs/` libraries)
-`make natruntop`:: builds and runs the native ocaml toplevel (experimental)
+**`make natruntop`**: builds and runs the native ocaml toplevel (experimental)
 
-`make partialclean`:: Clean the OCaml files but keep the compiled C files.
+**`make partialclean`**: Clean the OCaml files but keep the compiled C files.
 
-`make depend`:: Regenerate the `.depend` file. Should be used each time new dependencies are added between files.
+**`make depend`**: Regenerate the `.depend` file. Should be used each time new dependencies are added between files.
 
-`make -C testsuite parallel`:: see xref:testsuite/HACKING.adoc[]
+**`make -C testsuite parallel`**: see [testsuite/HACKING.md](testsuite/HACKING.md)
 
 You can use `make foo V=1` to build the target foo and show full
 commands instead of abbreviated names like `OCAMLC`, etc. This can be
 useful to know the flags to use to manually rebuild a file.
 
-Additionally, there are some developer specific targets in link:Makefile.dev[].
+Additionally, there are some developer specific targets in [Makefile.dev](Makefile.dev).
 These targets are automatically available when working in a Git clone of the
 repository, but are not available from a tarball.
 
-=== Automatic configure options
+### Automatic configure options
 
 If you have options to `configure` which you always (or at least frequently)
 use, it's possible to store them in Git, and `configure` will automatically add
@@ -456,7 +439,7 @@ debug runtime, since the enable flag appears after the disable flag. You can
 also use the full power of Git's `config` command and have options specific to
 particular clone or worktree.
 
-=== Speeding up configure
+### Speeding up configure
 
 `configure` includes the standard `-C` option which caches various test results
 in the file `config.cache` and can use those results to avoid running tests in
@@ -473,31 +456,30 @@ or `ocaml-default.cache`). If you work with multiple worktrees, you can share
 these cache files by issuing `git config --global ocaml.configure-cache ..`. The
 directory is interpreted _relative_ to the `configure` script.
 
-=== Bootstrapping
+### Bootstrapping
 
 The OCaml compiler is bootstrapped. This means that
 previously-compiled bytecode versions of the compiler and lexer are
 included in the repository under the
-link:boot/[] directory. These bytecode images are used once the
+[boot/](boot/) directory. These bytecode images are used once the
 bytecode runtime (which is written in C) has been built to compile the
 standard library and then to build a fresh compiler. Details can be
-found in xref:BOOTSTRAP.adoc[].
+found in [BOOTSTRAP.md](BOOTSTRAP.md).
 
-=== Speeding up builds
+### Speeding up builds
 
 Once you've built a natively-compiled `ocamlc.opt`, you can use it to
 speed up future builds by copying it to `boot`:
 
-[source,sh]
-----
+```sh
 cp ocamlc.opt boot/
-----
+```
 
 If `boot/ocamlc` changes (e.g. because you ran `make bootstrap`), then
 the build will revert to the slower bytecode-compiled `ocamlc` until
 you do the above step again.
 
-=== Using merlin
+### Using merlin
 
 During the development of the compiler, the internal format of compiled object
 files evolves, and quickly becomes incompatible with the format of the last
@@ -512,11 +494,10 @@ the build will work all the time). Assuming you already have a recent OCaml
 version installed with merlin and dune, you can just run the following from the
 compiler sources:
 
-[source,sh]
-----
+```sh
 ./configure # if not already done
 make clean-for-dune && dune build @libs
-----
+```
 
 which will do a bytecode build of all the distribution (without linking
 the executables), using your OCaml compiler.
@@ -542,20 +523,20 @@ older branch of the compiler, for example the maintenance branch of the last
 released version. Developing a patch from a release branch can later introduce a
 substantial amount of extra work, when you rebase to the current development
 version. But it also makes it a lot easier to test the impact of your work on
-third-party code, by installing a local <<opam-switch,opam switch>>: opam
+third-party code, by installing a local [opam switch](#opam-switch): opam
 packages tend to be compatible with released versions of the compiler, whereas
 most packages are incompatible with the in-progress development version.
 
 
-=== License
+### License
 
 The OCaml distribution in this repository, which includes the OCaml
 compiler and runtime, the OCaml standard library, and some extra
 tools, is licensed under the LGPL version 2.1, with a linking
-exception. See link:LICENSE[] for the full license text. Using the
-https://spdx.org/licenses/[SPDX] standard for license identifiers,
+exception. See [LICENSE](LICENSE) for the full license text. Using the
+[SPDX](https://spdx.org/licenses/) standard for license identifiers,
 this is the license "LGPL-2.1 WITH
-https://spdx.org/licenses/OCaml-LGPL-linking-exception.html[OCaml-LGPL-linking-exception]".
+[OCaml-LGPL-linking-exception](https://spdx.org/licenses/OCaml-LGPL-linking-exception.html)".
 Let us include here a few explanations about the intent of this
 licensing choice -- note that only the license text has legal value.
 
@@ -565,7 +546,7 @@ you have to provide the source code of your version -- the LGPL, like
 the GPL and unlike the BSD and MIT licenses, is "hereditary"; modified
 versions of LGPL programs must remain free software under the same
 license. (For more general discussion of the LGPL license, see the
-https://www.gnu.org/licenses/gpl-faq.en.html[FAQ] maintained by the
+[FAQ](https://www.gnu.org/licenses/gpl-faq.en.html) maintained by the
 GNU project.)
 
 On the other hand, if your code is not derived from the OCaml
@@ -576,7 +557,7 @@ of the OCaml distribution, typically the OCaml runtime and the
 standard library. Linking exceptions are a common practice for
 language compilers and runtime libraries, for example the GCC project
 uses such an exception. See the
-https://en.wikipedia.org/wiki/GPL_linking_exception[Wikipedia article]
+[Wikipedia article](https://en.wikipedia.org/wiki/GPL_linking_exception)
 on linking exceptions for more details.
 
 Finally: If you have your own fork of the OCaml distribution, it must
@@ -584,10 +565,10 @@ be distributed to your own users under the same license
 (LGPL + exception), and your users will also benefit from the linking
 exception.
 
-=== Continuous integration
+### Continuous integration
 
-[#check-typo]
-==== check-typo
+<a id="check-typo"></a>
+#### check-typo
 
 The `tools/check-typo` script enforces various typographical rules in the
 OCaml compiler codebase.
@@ -611,7 +592,7 @@ Some files need special rules to opt out of `check-typo` checks; this
 is specified in the `.gitattributes` file at the root of the
 repository, using `typo.foo` attributes.
 
-===== Regenerating the `configure` script
+##### Regenerating the `configure` script
 
 The `configure` script may be regenerated by running `tools/autogen`,
 with GNU Autoconf installed.
@@ -623,8 +604,7 @@ file. Using a Docker image with GNU Autoconf installed, and
 `git rebase --exec`, one can properly regenerate the `configure`
 script for each commit in a branch.
 
-[source,sh]
-----
+```sh
 docker build -t ocaml-make-configure:latest - <<'EOF'
 # syntax=docker/dockerfile:1
 FROM ubuntu:latest
@@ -636,35 +616,34 @@ WORKDIR /mnt
 ENTRYPOINT ["tools/autogen"]
 EOF
 git rebase trunk --exec "docker run --rm -it -v $PWD:/mnt ocaml-make-configure:latest"
-----
+```
 
-==== GitHub's Continuous Integration: GitHub Actions and AppVeyor
+#### GitHub's Continuous Integration: GitHub Actions and AppVeyor
 
 The scripts that are run on GitHub Actions are described in
-link:.github/workflows/build.yml[].
+[.github/workflows/build.yml](.github/workflows/build.yml).
 
 For example, if you want to reproduce the default build on your
 machine, you can use the configuration values and run command taken from
-link:tools/ci/actions/runner.sh[]:
+[tools/ci/actions/runner.sh](tools/ci/actions/runner.sh):
 
-[source,sh]
-----
+```sh
 bash -ex tools/ci/actions/runner.sh configure
-----
+```
 
-The link:.github/workflows/hygiene.yml[] script supports other kinds of
+The [.github/workflows/hygiene.yml](.github/workflows/hygiene.yml) script supports other kinds of
 tests which inspect the patch submitted as part of a pull request. These
 tests rely on ancillary data generated by GitHub Actions which you have to
 set explicitly to reproduce them locally.
 
-`Changes updated` checks that the link:Changes[] file has been modified
+`Changes updated` checks that the [Changes](Changes) file has been modified
 (hopefully to add a new entry). In general all patches submitted should come
-with a Changes entry; see the guidelines in link:CONTRIBUTING.md[].
+with a Changes entry; see the guidelines in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The Windows ports take a long time to test - INRIA's precheck service is the
 best to use when all 6 Windows ports need testing for a branch, but the
 AppVeyor scripts also support the other ports. The matrix is controlled by
-the following environment variables, which should be set in link:appveyor.yml[]:
+the following environment variables, which should be set in [appveyor.yml](appveyor.yml):
 
 - `PORT` - this must be set on each job. Either `mingw`, `msvc` or `cygwin`
   followed by `32` or `64`.
@@ -684,7 +663,7 @@ the following environment variables, which should be set in link:appveyor.yml[]:
 - `CYGWIN_DIST`. Default: `64`. Either `64` or `32`, selects 32-bit or 64-bit
   Cygwin as the build environment.
 
-==== GitHub Actions Continuous Integration (CI)
+#### GitHub Actions Continuous Integration (CI)
 
 We use GitHub Actions workflows to test the OCaml compiler and runtime
 in various settings. Some tests are not run by default and are
@@ -693,7 +672,7 @@ triggered by setting a label on the pull request. See below:
 - `CI: Full matrix`: expands the test matrix considerably with additional
   configurations; useful for PRs which affect the "systems" side of the
   compiler;
-- `CI: Skip testsuite`: turns the tesuite *off* for a PR, which can be useful
+- `CI: Skip testsuite`: turns the tesuite **off** for a PR, which can be useful
   for PRs which do not affect the compiler _at all_ or while a specific failure
   is being investigated;
 - `run-crosscompiler-tests`: build various cross-compilers and test them;
@@ -702,10 +681,10 @@ triggered by setting a label on the pull request. See below:
 - `run-multicoretests`: run an extensive testsuite covering multicore
   features.
 
-==== INRIA's Continuous Integration (CI)
+#### INRIA's Continuous Integration (CI)
 
 INRIA provides a Jenkins continuous integration service that OCaml
-uses, see link:https://ci.inria.fr/ocaml/[]. It provides a wider
+uses, see <https://ci.inria.fr/ocaml/>. It provides a wider
 architecture support (MSVC and MinGW, a zsystems s390x machine, and
 various MacOS versions) than the Travis/AppVeyor testing on GitHub,
 but only runs on commits to the trunk or release branches, not on every
@@ -719,9 +698,9 @@ ocaml-ci-admin@inria.fr.
 
 To be notified by email of build failures, you can subscribe to the
 ocaml-ci-notifications@inria.fr mailing list by visiting
-https://sympa.inria.fr/sympa/info/ocaml-ci-notifications[its web page.]
+[its web page.](https://sympa.inria.fr/sympa/info/ocaml-ci-notifications)
 
-==== Running INRIA's CI on a publicly available git branch
+#### Running INRIA's CI on a publicly available git branch
 
 If you have suspicions that your changes may fail on exotic architectures
 (they touch the build system or the backend code generator,
@@ -748,7 +727,7 @@ OCaml's GitHub repository and then push "mybranch" to your fork.
 7. You should receive a bunch of e-mails with the build logs for each
 slave and each tested configuration (with and without flambda) attached.
 
-==== Changing what the CI does
+#### Changing what the CI does
 
 INRIA's CI "main" and "precheck" jobs run the script
 tools/ci-build. In particular, when running the CI on a publicly
@@ -759,15 +738,14 @@ For instance, parallel builds are only tested for the "trunk"
 branch. In order to use "precheck" to test parallel build on a custom
 branch, add this at the beginning of tools/ci-build:
 
-[source,sh]
-----
+```sh
 OCAML_JOBS=10
-----
+```
 
-=== The `caml-commits` mailing list
+### The `caml-commits` mailing list
 
 If you would like to receive email notifications of all commits made to the main
 git repository, you can subscribe to the caml-commits@inria.fr mailing list by
-visiting https://sympa.inria.fr/sympa/info/caml-commits[its web page.]
+visiting [its web page.](https://sympa.inria.fr/sympa/info/caml-commits)
 
 Happy Hacking!

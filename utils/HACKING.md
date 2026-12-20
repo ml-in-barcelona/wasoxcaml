@@ -1,4 +1,4 @@
-== Magic numbers
+## Magic numbers
 
 The magic numbers in `config.common.ml.in` are included in the header of
 compiled files produced by the OCaml compiler. Different kind of files
@@ -19,11 +19,11 @@ in build-aux/ocaml_version.m4. To bump all magic numbers is to
 increment the version of every kind of magic number.
 
 The process for bootstrapping the compiler is covered in
-xref:../BOOTSTRAP.adoc[]. There is also a test script in CI which
+[../BOOTSTRAP.md](../BOOTSTRAP.md). There is also a test script in CI which
 demonstrates the process in
-link:../tools/ci/inria/bootstrap/script[tools/ci/inria/bootstrap].
+[tools/ci/inria/bootstrap](../tools/ci/inria/bootstrap/script).
 
-=== Updating magic numbers
+### Updating magic numbers
 
 Previously people tried to update magic numbers as infrequently as
 possible, to maximize the lifetime of tools supporting only a fixed
@@ -48,16 +48,15 @@ This should preferably be done just before the first testing release
 release. We want it to happen after all format-breaking changes have
 been included in the development version, but before the version gets
 tested on a large scale: this is when tool authors may update their
-tools to test the new release, and if you update *after* that you risk
+tools to test the new release, and if you update **after** that you risk
 breaking them again without them noticing.
 
-Since https://github.com/ocaml/ocaml/pull/12652/[PR #12652], simply run
+Since [PR #12652](https://github.com/ocaml/ocaml/pull/12652/), simply run
 the following command to bump the magic numbers to version xyz:
 
-[source,sh]
-----
+```sh
 tools/bump-magic-numbers xyz
-----
+```
 
 Once the bootstrap during which the magic numbers have been bumped
 has been completed, the following files need to be committed:

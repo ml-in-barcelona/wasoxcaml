@@ -77,7 +77,7 @@ magic numbers have been updated since the last major release. It is
 preferable to do this just before the first testing release for this
 major version, typically the first beta.
 
-See the `utils/HACKING.adoc` file for documentation on how to bump the
+See the `utils/HACKING.md` file for documentation on how to bump the
 magic numbers.
 
 ## 3. build, refresh dependencies, sanity checks
@@ -204,9 +204,9 @@ open https://github.com/ocaml/ocaml/releases
 Add the new release branch to the Inria CI list.
 Remove the oldest branch from this list.
 
-## 5.4. New badge in README.adoc (for a new release branch)
+## 5.4. New badge in README.md (for a new release branch)
 
-Add a badge for the new branch in README.adoc.
+Add a badge for the new branch in README.md.
 Remove the oldest badge.
 
 ## 6. Create OPAM packages
@@ -335,7 +335,7 @@ exit
 ```sh
 ssh $ARCHIVE_HOST "mkdir -p $DIST/notes"
 cd ocaml-$VERSION
-scp INSTALL.adoc LICENSE README.adoc README.win32.adoc Changes \
+scp INSTALL.md LICENSE README.md README.win32.md Changes \
    $ARCHIVE_HOST:$DIST/notes/
 ```
 

@@ -1,4 +1,4 @@
-== Running the testsuite
+## Running the testsuite
 
 From the root directory of this repository, `make tests` will run all
 the tests, which takes a few minutes.
@@ -8,11 +8,11 @@ More control is available from the `testsuite/` subdirectory (here):
 and you can use `make one DIR=tests/foo` to run the tests of
 a specific sub-directory.
 
-== Writing new tests
+## Writing new tests
 
 There are many kind of tests already, so the easiest way to start is
 to extend or copy an existing test. To learn how to write new tests
-using ocamltest, read link:../ocamltest/OCAMLTEST.org[].
+using ocamltest, read [../ocamltest/OCAMLTEST.org](../ocamltest/OCAMLTEST.org).
 
 Note: in april 2023, the test scripting language has changed: the
 org-mode-based syntax was replaced by at C-like syntax. ocamltest
@@ -21,7 +21,7 @@ includes options to translate from the old to the new syntax:
 `tools/translate-all-tests` for an example using them. These options
 will be removed after a transitional period.
 
-== Sorts of tests
+## Sorts of tests
 
 A test is specified in a `.ml` file containing a `TEST` block which is
 processed by our `ocamltest` testing tool, and contains a description
@@ -45,7 +45,7 @@ expect-style tests are typically easier to read and maintain; we
 recommend using then whenever the feature that you want to test can be
 observed from the bytecode toplevel.
 
-== Promotion
+## Promotion
 
 Tests compare their current result with recorded reference results,
 and fail if they differ. Sometimes changes to test results are in fact
@@ -69,56 +69,56 @@ difference, and not to a regression. You then need to commit the
 changes to the reference files (or expect test output); consider
 explaining in the commit message why the output changed.
 
-== Useful Makefile targets
+## Useful Makefile targets
 
-`make parallel`::
+**`make parallel`**\
   Runs the tests in parallel using the
-  link:https://www.gnu.org/software/parallel/[GNU parallel] tool: tests run
+  [GNU parallel](https://www.gnu.org/software/parallel/) tool: tests run
   twice as fast with no difference in output order.
 
-`make all-foo`, `make parallel-foo`::
+**`make all-foo`, `make parallel-foo`**\
   Runs only the tests in the directories whose name starts with `foo`:
   `parallel-typing`, `all-lib`, etc.
 
-`make one DIR=tests/foo`::
+**`make one DIR=tests/foo`**\
   Runs only the tests in the directory `tests/foo`. This is often equivalent to
   `cd tests/foo && make`, but sometimes the latter breaks the test makefile if
   it contains fragile relative filesystem paths. Such errors should be fixed if
   you find them, but `make one DIR=...` is the more reliable option as it runs
   exactly as `make all` which is heavily tested.
 
-`make one TEST=tests/foo/bar.ml`::
+**`make one TEST=tests/foo/bar.ml`**\
   Runs only the specific test `tests/foo/bar.ml`.
 
-`make one LIST=tests.txt`::
+**`make one LIST=tests.txt`**\
   Runs only the tests in the directories listed in the file `tests.txt`.  The
   file should contain one directory per line; for instance, if the contents of
   `tests.txt` are:
-+
-....
+
+```
 tests/foo
 tests/bar
 tests/baz
-....
-+
+```
+
 then this will run all the tests in those three directories.
 
-`make promote DIR=tests/foo`, `make promote TEST=tests/foo/bar.ml`, `make promote LIST=file.txt`::
+**`make promote DIR=tests/foo`, `make promote TEST=tests/foo/bar.ml`, `make promote LIST=file.txt`**\
   Promotes the current outputs to reference outputs for the specified tests.
 
 
-== Useful environment variables
+## Useful environment variables
 
-`KEEP_TEST_DIR_ON_SUCCESS=1`::
+**`KEEP_TEST_DIR_ON_SUCCESS=1`**\
   Keeps temporary output files from a test run. This is handy to validate the
   content of temporary output files, run a produced executable by hand, etc.
 
-`OCAMLTESTDIR=/tmp/foo`::
+**`OCAMLTESTDIR=/tmp/foo`**\
   Changes the output directory to the specified one. This should be combined
   with `KEEP_TEST_DIR_ON_SUCCESS=1` to inspect the test output. By default
   `OCAMLTESTDIR` is `_ocamltest`.
 
-== Dimensioning the tests
+## Dimensioning the tests
 
 By default, tests should run well on small virtual machines (2 cores,
 2 Gb RAM, 64 or 32 bits), taking at most one minute, and preferably
@@ -128,13 +128,11 @@ Some machines used for continuous integration are more capable than
 that.  They use the `OCAML_TEST_SIZE` environment variable to report
 the available resources:
 
-|====
-| `OCAML_TEST_SIZE`  |  Resources          | Word size
-
-| `1` or unset       | 2 cores, 2 Gb RAM   | 32 or 64 bits
-| `2`                | 4 cores, 4 Gb RAM   | 64 bits
-| `3`                | 8 cores, 8 Gb RAM   | 64 bits
-|====
+| `OCAML_TEST_SIZE` | Resources | Word size |
+|---|---|---|
+| `1` or unset | 2 cores, 2 Gb RAM | 32 or 64 bits |
+| `2` | 4 cores, 4 Gb RAM | 64 bits |
+| `3` | 8 cores, 8 Gb RAM | 64 bits |
 
 Tests, then, can check the `OCAML_TEST_SIZE` environment variable and
 increase the number of cores or the amount of memory used.  The
