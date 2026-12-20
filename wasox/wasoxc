@@ -9,8 +9,14 @@ mkdir -p "$dir"
 if [ "$(cd "$dir" && pwd -P)" = "$(cd "$(dirname "$src")" && pwd -P)" ]; then
   echo "wasoxc: $out must not be in the source directory, where native .cmi/.cmx files go" >&2; exit 2
 fi
-"$here/wasox.exe" $opaque "$src" "$dir/$name"
+tmp=$(mktemp -d "$dir/.unit.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+"$here/wasox.exe" -o "$tmp/code.wasm" $opaque "$src" "$dir/$name"
+if [ -f "$tmp/code.wasm" ]; then
+  mv "$tmp/code.wasm" "$out"
+  exit 0
+fi
 wat=$dir/$name.wat
-FEATURES="--enable-gc --enable-reference-types --enable-tail-call --enable-multivalue --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-exception-handling"
-if [ "${WASM_OPT:-1}" = 0 ]; then wasm-as $FEATURES "$wat" -o "$out"
-else wasm-opt $FEATURES -O2 "$wat" -o "$out"; fi
+FEATURES=(--enable-gc --enable-reference-types --enable-tail-call --enable-multivalue --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-exception-handling)
+if [ "${WASM_OPT:-1}" = 0 ]; then wasm-as "${FEATURES[@]}" "$wat" -o "$out"
+else wasm-opt "${FEATURES[@]}" -O2 "$wat" -o "$out"; fi

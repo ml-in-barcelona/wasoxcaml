@@ -16,7 +16,8 @@ const cases = [
   ['rtexn', 0, ['12', '2', '0', '7', '5']],
   ['rtexn', 3, ['113', '212', '319', '403', '513', 'error:Fatal error: exception Rtexn.E(3)\n']],
   ['strings', 6, ['48\nffffffcc\n48000000336\n-48\n']],
-];
+].filter(([name]) => process.argv.length === 2 || process.argv.slice(2).includes(name));
+for (const arg of process.argv.slice(2)) assert.ok(cases.some(([name]) => name === arg), `unknown case ${arg}`);
 const profile = mkdtempSync(`${tmpdir()}/wasox-chromium-`);
 const server = createServer((request, response) => {
   const match = /^\/(\d+)\/(rt|reference)\/(.*)$/.exec(request.url);

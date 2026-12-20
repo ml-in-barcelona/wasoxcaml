@@ -26,14 +26,23 @@ if [ "$#" = 0 ]; then set -- floatloop:1000 rtexn:3; fi
   cat "$here/prelude.ml" > add.ml
   echo 'let add a b = a + b' >> add.ml
   "$here/../wasoxc" add.ml wasox/add.wasm
+  cat "$here/prelude.ml" - > scoring.ml <<'ML'
+let[@inline never] delta left right = left - right
+let combine a b = delta (a * b) 987654321 + 5
+let spare a = a + 1
+ML
+  "$here/../wasoxc" scoring.ml wasox/scoring.wasm
   if [ -n "${WASOX_REFERENCE:-}" ]; then "$WASOX_REFERENCE/wasoxc" add.ml old/add.wasm; fi
-  OX='' JSOO_WASM_SRC='' "$NODE" --input-type=module - "$here/../runtime/link.sh" <<'JS'
+  OX='' JSOO_WASM_SRC='' "$NODE" --input-type=module - "$here" <<'JS'
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+const here = process.argv[2];
+const { memoryless } = await import(`${here}/module.mjs`);
 const unit = new WebAssembly.Module(readFileSync('wasox/add.wasm'));
+assert.equal(WebAssembly.Module.customSections(unit, 'wasox.link').length, 1);
 const { name } = WebAssembly.Module.exports(unit).find(e => /^camlAdd__add_.*_code$/.test(e.name));
-execFileSync(process.argv[2], ['--export', name, '-o', 'add.wasm', 'wasox/add.wasm'],
+execFileSync(`${here}/../runtime/link.sh`, ['--export', name, '-o', 'add.wasm', 'wasox/add.wasm'],
   {env: {...process.env, WASOX_REPORT: 'link.json'}});
 if (process.env.WASOX_REFERENCE) {
   execFileSync(`${process.env.WASOX_REFERENCE}/runtime/link.sh`,
@@ -43,20 +52,62 @@ if (process.env.WASOX_REFERENCE) {
   assert.deepEqual(ref.instance.exports[name](14n, 28n, null), [42n, null]);
 }
 const bytes = readFileSync('add.wasm');
-const { module, instance } = await WebAssembly.instantiate(bytes);
+const module = memoryless(bytes);
+const instance = await WebAssembly.instantiate(module);
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 assert.deepEqual(Object.keys(instance.exports).sort(), ['_initialize', name]);
-assert.doesNotMatch(execFileSync('wasm-dis', ['add.wasm'], { encoding: 'utf8' }), /\(memory\b/);
 assert.ok(bytes.length < 256, `add grew to ${bytes.length} bytes`);
 instance.exports._initialize();
 assert.deepEqual(instance.exports[name](14n, 28n, null), [42n, null]);
 console.log(`add: ok (${bytes.length} bytes, no imports or memory)`);
+const raw = readFileSync('wasox/scoring.wasm');
+const symbols = WebAssembly.Module.exports(new WebAssembly.Module(raw));
+const find = f => symbols.find(e => e.kind === 'function' && e.name.startsWith(`camlScoring__${f}_`)).name;
+const delta = find('delta'), combine = find('combine');
+const link = (...names) => execFileSync(`${here}/../runtime/link.sh`,
+  [...names.flatMap(n => ['--export', n]), '-o', 'scores.wasm', 'copy.wasm'], {stdio: 'pipe'});
+writeFileSync('copy.wasm', raw);
+link(combine);
+const single = await WebAssembly.instantiate(memoryless(readFileSync('scores.wasm')));
+assert.deepEqual(Object.keys(single.exports).sort(), ['_initialize', combine]);
+single.exports._initialize();
+assert.deepEqual(single.exports[combine](9n, 7n, null), [-987654253n, null]);
+link(delta, combine);
+const scores = readFileSync('scores.wasm');
+const { exports: e } = await WebAssembly.instantiate(memoryless(scores));
+assert.deepEqual(Object.keys(e).sort(), ['_initialize', combine, delta]);
+e._initialize();
+assert.deepEqual(e[delta](42n, 84n, null), [-42n, null]);
+assert.deepEqual(e[combine](9n, 7n, null), [-987654253n, null]);
+assert.deepEqual(e[delta](-(2n ** 62n), 1n, null), [2n ** 62n - 1n, null]);
+assert.throws(() => link('missing'), /unknown export/);
+raw[raw.length - 1] ^= 1;
+writeFileSync('copy.wasm', raw);
+assert.throws(() => link(combine), /rebuild the unit/);
+assert.deepEqual(readFileSync('scores.wasm'), scores);
+console.log('scoring: ok (selected exports, overflow, failed relink)');
 JS
 )
 if [ "$minimum" != 0 ]; then
   (
     mkdir -p "$out/contract"
     cd "$out/contract"
+    printf '%s\n' 'external risky : unit -> unit = "unknown_primitive"' 'let () = risky ()' > risk.ml
+    "$here/../wasoxc" risk.ml wasox/risk.wasm
+    "$NODE" --input-type=module - "$here/../env.wasm" <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const { instance: { exports: { ocaml_exception: tag } } } = await WebAssembly.instantiate(readFileSync(process.argv[2]));
+const env = {
+  ocaml_exception: tag,
+  javascript_exception: WebAssembly.JSTag,
+  caml_wrap_exception(e) { throw e; },
+  unknown_primitive() { throw new WebAssembly.Exception(tag, [7]); },
+};
+const { instance } = await WebAssembly.instantiate(readFileSync('wasox/risk.wasm'), {env});
+assert.throws(instance.exports['camlRisk.init'], e => e.is(tag) && e.getArg(tag, 0) === 7);
+console.log('risk: ok (unknown call preserves exception)');
+JS
     for op in missing_primitive caml_int_of_string wasox_arg; do
       printf '(module (import "env" "%s" (func (param i32) (result i32)))
         (func (export "Caller.init"))
@@ -124,11 +175,11 @@ for t in "${tests[@]}"; do
       "$WASOX_REFERENCE/runtime/link.sh" "${wasms[@]/#wasox/old}" "reference/$name.js") > "$d/ref.log" 2>&1 \
       || { cat "$d/ref.log"; exit 1; }
   fi
-  "$NODE" --input-type=module - "$d/rt" "$name" <<'JS'
+  "$NODE" --input-type=module - "$d/rt" "$name" "$here" <<'JS'
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-const [, , rt, name] = process.argv;
+const [, , rt, name, here] = process.argv;
+const { memoryless } = await import(`${here}/module.mjs`);
 const dir = `${rt}/${name}.assets`;
 assert.deepEqual(readdirSync(dir), ['code.wasm']);
 const code = readFileSync(`${dir}/code.wasm`);
@@ -136,21 +187,21 @@ const bytes = code.length + readFileSync(`${rt}/${name}.js`).length;
 const reportPath = `${rt}/../link.json`;
 const report = JSON.parse(readFileSync(reportPath));
 assert.equal(report.jsBytes + report.wasmBytes, bytes);
-const wat = execFileSync('wasm-dis', [`${dir}/code.wasm`], { encoding: 'utf8' });
-report.initialPages = [...wat.matchAll(/^ \(memory \$\S+ (\d+)/gm)].reduce((n, m) => n + Number(m[1]), 0);
-report.canGrow = wat.includes('memory.grow');
+const module = memoryless(code);
+report.initialPages = 0;
+report.canGrow = false;
 writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
 const limit = { floatloop: 1024, rtexn: 16384 }[name];
 if (limit) assert.ok(bytes < limit, `${name} bundle grew to ${bytes} bytes`);
 if (limit || name === 'mixed') console.log(`${name}: ${code.length} Wasm, ${bytes} bytes total`);
 if (name === 'floatloop') {
-  const module = new WebAssembly.Module(code);
+  const unit = new WebAssembly.Module(readFileSync(`${rt}/../wasox/${name}.wasm`));
+  assert.equal(WebAssembly.Module.customSections(unit, 'wasox.link').length, 1);
   assert.deepEqual(WebAssembly.Module.imports(module).map(i => `${i.module}.${i.name}`).sort(),
     ['js.wasox_js_arg', 'js.wasox_js_print_i64']);
 }
 if (name === 'mixed' || name === 'ornull') {
   assert.ok(report.host.every(i => i.module === 'js'), 'unexpected runtime dependency');
-  assert.equal(report.initialPages, 0);
   assert.ok(!report.runtime.includes('wasox_register_copy'));
 }
 JS

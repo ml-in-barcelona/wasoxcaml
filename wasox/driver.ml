@@ -1,3 +1,5 @@
+let binary = ref None
+
 module Backend = struct
   let backend = Compile_common.Native
   let supports_metaprogramming = false
@@ -23,7 +25,7 @@ module Backend = struct
     in
     if Sys.getenv_opt "WASOX_DUMP" <> None then
       Format.printf "%a@." Flambda2_terms.Flambda_unit.print r.Flambda2.flambda;
-    Wasox_emit.unit ~output:(prefixname ^ ".wat") ~layouts:(prefixname ^ ".wasox")
+    Wasox_emit.unit ?binary:!binary ~output:(prefixname ^ ".wat") ~layouts:(prefixname ^ ".wasox")
       ~code:r.Flambda2.all_code ~reachable:r.Flambda2.reachable_names r.Flambda2.flambda
 end
 
@@ -33,8 +35,13 @@ let () =
   Clflags.set_target Native; Clflags.nopervasives := true; Clflags.no_std_include := true;
   Clflags.Opt_flag_handler.set Oxcaml_flags.opt_flag_handler;
   Clflags.set_o3 ();
-  let src, output_prefix =
-    match List.tl (Array.to_list Sys.argv) with
+  let rec parse = function
+    | "-link" :: size :: keep ->
+      (try print_string (Wasox_link.link ~size:(int_of_string size) keep (In_channel.input_all stdin))
+       with Invalid_argument message -> prerr_endline message; exit 2);
+      exit 0
+    | "-o" :: path :: args -> binary := Some path; parse args
+    | ["-env"] -> print_string (Wasox_runtime.environment ()); exit 0
     | ["-runtime"] -> Wasox_runtime.emit (); exit 0
     | "-registrations" :: names ->
       List.iter (fun name ->
@@ -45,8 +52,9 @@ let () =
       exit 0
     | ["-opaque"; src; out] -> Clflags.opaque := true; src, out
     | [src; out] -> src, out
-    | _ -> prerr_endline "usage: wasox.exe [-opaque] SRC OUTPUT_PREFIX | wasox.exe -runtime"; exit 2
+    | _ -> prerr_endline "usage: wasox.exe [-o WASM] [-opaque] SRC OUTPUT_PREFIX | wasox.exe -runtime"; exit 2
   in
+  let src, output_prefix = parse (List.tl (Array.to_list Sys.argv)) in
   Clflags.no_cwd := true;
   Clflags.include_dirs := [{ path = Filename.dirname output_prefix; cmx_guaranteed = false }];
   try C.implementation ~start_from:Clflags.Compiler_pass.Parsing ~source_file:src
