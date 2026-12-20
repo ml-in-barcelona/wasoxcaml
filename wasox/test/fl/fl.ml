@@ -432,10 +432,12 @@ let () =
         region := Some (Flambda_unit.toplevel_my_alloc_region u);
         let body = plug case (Flambda_unit.body u) in
         let u = Flambda_unit.create_from_metadata_and_body (Flambda_unit.metadata u) body in
-        if Sys.getenv_opt "WASOX_DUMP" <> None then Format.printf "%s:@.%a@." name Flambda_unit.print u;
+        if Sys.getenv_opt "WASOX_DUMP" <> None then Format.eprintf "%s:@.%a@." name Flambda_unit.print u;
         Wasox_emit.unit ~output:(Filename.concat out (name ^ ".wat"))
+          ~binary:(Filename.concat out (name ^ ".raw.wasm"))
           ~layouts:(Filename.concat out (name ^ ".wasox")) ~code:Flambda2_cmx.Exported_code.empty
           ~reachable:Name_occurrences.empty u;
         Out_channel.with_open_text (Filename.concat out (name ^ ".expected")) (fun oc ->
-            Printf.fprintf oc "%s\n" (reference ())))
+            Printf.fprintf oc "%s\n" (reference ()));
+        print_endline name)
     cases

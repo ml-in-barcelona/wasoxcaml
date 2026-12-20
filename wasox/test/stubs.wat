@@ -2,7 +2,7 @@
    (import "js" "wasox_js_print_i64" (func $print_i64 (param i64)))
    (import "js" "wasox_js_arg" (func $js_arg (result i64)))
 
-   (type $float (struct (field $f f64)))
+   (type $float (struct (field f64)))
    (type $ocaml_large_int (struct (field i64)))
 
    (func (export "wasox_print_int_byte") (param $v (ref eq)) (result (ref eq))

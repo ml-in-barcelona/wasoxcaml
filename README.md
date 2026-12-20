@@ -48,14 +48,14 @@ Two other reasons:
 ## How it works
 
 - **Driver.** `wasox/driver.ml` instantiates OxCaml's `Optcompile.Make` with a backend that runs `Flambda2.lambda_to_flambda` at `-O3` and hands the result to the emitter. It uses no patches, only `compiler-libs` from OxCaml `5.4.0-ox19`.
-- **Emitter.** `wasox/wasox_emit.ml` translates Flambda 2 into Wasm-GC text:
+- **Emitter.** `wasox/wasox_emit.ml` translates Flambda 2 into Wasm-GC. It writes an executable `.wasm` unit and a `.wat` rendering for inspection:
   - Continuations become `block`, recursive continuations become `loop`, and `Switch` becomes `br_table`.
   - Exceptions travel as a return flag, and each call branches to its exception continuation.
   - `int` is `i64` in locals and `i31` (or a boxed `i64`) in uniform slots.
   - `float#`, `float32#`, `int64#`, `int32#` and `nativeint#` are `f64`, `f32`, `i64` and `i32`. `int8#` and `int16#` are packed fields.
   - A mixed record gets one final struct type per shape. Unboxed arrays become typed Wasm arrays.
   - Closures have typed slots.
-- **Units.** Each compilation unit becomes its own Wasm module. Without `-opaque`, Flambda 2 inlines across units, and the linker merges the units, keeps only the code a program reaches, and runs `wasm-opt -O3` on the whole program.
+- **Linker.** `wasox/wasox_link.ml` resolves typed imports across units and the runtime. It follows references from unit initializers and requested exports, then writes one Wasm module. Initializers run in command-line order. Without `-opaque`, Flambda 2 can also inline across units during compilation.
 - **Runtime.** Wasoxcaml has its own runtime, written in Wasm text (`wasox/runtime/*.wat`): core values, bytes, comparison, hashing, Marshal, channels, objects and callbacks. Only the runtime code a program uses gets linked: a pure arithmetic function links into a module of under 256 bytes, with no imports and no linear memory.
 
 ## Benchmarks
@@ -81,8 +81,7 @@ Each loop runs once inside `main`, so V8 keeps it in its baseline compiler. With
 
 You need:
 
-- OxCaml `5.4.0-ox19`. Set `OX` to its install prefix. The tests also need the `wasm_of_ocaml` that OxCaml can build, to compare against it.
-- [Binaryen] (`wasm-opt`, `wasm-as`, `wasm-merge`, `wasm-metadce`) in your path.
+- OxCaml `5.4.0-ox19`. Set `OX` to its install prefix.
 - Node 26.
 
 Build the compiler and its runtime:
@@ -96,8 +95,8 @@ Compile a file. The Wasm module goes to `_wasox/` next to the source, away from 
 
 ```shell-session
 $ wasox/wasoxc file.ml
-$ ls _wasox
-file.wasm file.wat
+$ ls _wasox/file.wasm _wasox/file.wat
+_wasox/file.wasm  _wasox/file.wat
 ```
 
 Link units against the runtime and run the program:
@@ -107,17 +106,28 @@ $ wasox/runtime/link.sh _wasox/file.wasm out/file.js
 $ node out/file.js
 ```
 
-`WASM_OPT=0` assembles each unit without optimising it.
+For multiple units, list the `.wasm` files in dependency order before `out/file.js`. Use `--export SYMBOL` for each function or global the host needs. Use `-o out/file.wasm` before the inputs to produce a module without a JavaScript launcher.
+
+The default build and link work without [Binaryen]. Set `WASM_OPT=1` on `wasox/runtime/link.sh` to run `wasm-opt` on the final module. This can speed up loops that call functions across units. `WASM_OPT=0` keeps the default behavior.
 
 ### Tests
 
-`wasox/test/check.sh` builds each test natively with OxCaml, with Wasoxcaml, and with `-target wasm_of_ocaml` with and without `-link-jsir`. It then compares the output, standard error and exit code of every build. A test given as `name:arg` runs with that argument:
+`wasox/test/check.sh --no-competitor` compares Wasoxcaml's standard output, standard error and exit code with native OxCaml. A test given as `name:arg` runs with that argument:
 
 ```shell-session
-$ wasox/test/check.sh fib floatloop:1000 mixed:1000
+$ wasox/test/check.sh --no-competitor fib floatloop:1000 mixed:1000
 ```
 
-`wasox/test/fl/check.sh` compiles hand-written Flambda 2 terms and checks the emitter on cases that OCaml source does not reach easily.
+After `wasox/build.sh`, run the full native comparisons, linker checks and Flambda 2 tests without Binaryen:
+
+```shell-session
+$ wasox/test/check.sh --no-competitor --full
+$ wasox/test/fl/check.sh
+```
+
+The Flambda 2 tests compile hand-written terms and run each one as a raw Wasm unit and as a linked program. Set `WASM_OPT=1` to optimize the linked programs only.
+
+Omit `--no-competitor` from `wasox/test/check.sh` to compare against `-target wasm_of_ocaml` with and without `-link-jsir`. Those comparisons require OxCaml's `wasm_of_ocaml` and Binaryen.
 
 ## Known gaps
 

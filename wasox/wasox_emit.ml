@@ -2155,18 +2155,12 @@ let unit ?binary ~output ~layouts ~code ~reachable flambda_unit =
     import_ocaml_exception ();
     define (W.func ~export "$initialize" [] [] ~locals:["$e", Eqref]
               [Call "$init"; Set "$e"; Op "drop"; Get "$e"; Br_on_null 0; Throw "$ocaml_exception"]));
-  let oc = open_out_bin output in
-  output_string oc "(module\n";
-  output_string oc Wasox_runtime.types;
-  output_string oc (Buffer.contents buf_types);
-  output_string oc (Buffer.contents buf_imports);
-  output_string oc reg_decls;
-  output_string oc (Buffer.contents buf_globals);
-  output_string oc Wasox_runtime.funcs;
-  output_string oc (Buffer.contents buf_funcs);
-  output_string oc reg_funcs;
-  output_string oc ")\n";
-  close_out oc;
+  let text =
+    String.concat "" ["(module\n"; Wasox_runtime.types; Buffer.contents buf_types;
+                      Buffer.contents buf_imports; reg_decls; Buffer.contents buf_globals;
+                      Wasox_runtime.funcs; Buffer.contents buf_funcs; reg_funcs; ")\n"]
+  in
+  Out_channel.with_open_bin output (fun oc -> output_string oc text);
   match binary, standalone with
   | Some file, Some metadata ->
     let functions = Wasox_runtime.integers @ List.rev_map W.lower_results !definitions in
@@ -2178,4 +2172,8 @@ let unit ?binary ~output ~layouts ~code ~reachable flambda_unit =
     let raw = W.encode ~groups ~imports ~globals:(List.rev !unit_globals) functions in
     let bytes = Wasox_link.with_metadata raw metadata in
     Out_channel.with_open_bin file (fun oc -> output_string oc bytes)
-  | _ -> ()
+  | Some file, None ->
+    let raw = W.encode_unit (Wasox_wat.read text) in
+    let bytes = Wasox_link.with_metadata raw Wasox_link.unit_metadata in
+    Out_channel.with_open_bin file (fun oc -> output_string oc bytes)
+  | None, _ -> ()

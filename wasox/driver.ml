@@ -36,20 +36,27 @@ let () =
   Clflags.Opt_flag_handler.set Oxcaml_flags.opt_flag_handler;
   Clflags.set_o3 ();
   let rec parse = function
-    | "-link" :: size :: keep ->
-      (try print_string (Wasox_link.link ~size:(int_of_string size) keep (In_channel.input_all stdin))
-       with Invalid_argument message -> prerr_endline message; exit 2);
+    | "-link" :: runtime :: report :: args ->
+      let rec read inputs = function
+        | "--" :: keep -> Wasox_link.link ~runtime keep (List.rev inputs)
+        | file :: size :: len :: rest ->
+          let bytes = really_input_string stdin (int_of_string len) in
+          read ((file,int_of_string size,bytes) :: inputs) rest
+        | _ -> invalid_arg "invalid link inputs"
+      in
+      (try
+         let bytes,names = read [] args in
+         Out_channel.with_open_bin report (fun oc ->
+             List.iter (fun name -> Printf.fprintf oc "%s\n" name) names);
+         print_string bytes
+       with Invalid_argument message | Sys_error message -> prerr_endline message; exit 2);
       exit 0
     | "-o" :: path :: args -> binary := Some path; parse args
+    | ["-assemble"; path] ->
+      let text = In_channel.with_open_bin path In_channel.input_all in
+      print_string (Wasox_wasm.encode_unit (Wasox_wat.read text)); exit 0
     | ["-env"] -> print_string (Wasox_runtime.environment ()); exit 0
     | ["-runtime"] -> Wasox_runtime.emit (); exit 0
-    | "-registrations" :: names ->
-      List.iter (fun name ->
-          match Wasox_runtime.operation name with
-          | Copy -> print_endline "register_copy"
-          | Arity -> print_endline "register_arity"
-          | Inline | Compare | Raising | External -> ()) names;
-      exit 0
     | ["-opaque"; src; out] -> Clflags.opaque := true; src, out
     | [src; out] -> src, out
     | _ -> prerr_endline "usage: wasox.exe [-o WASM] [-opaque] SRC OUTPUT_PREFIX | wasox.exe -runtime"; exit 2

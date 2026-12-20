@@ -20,6 +20,10 @@ if [ "${1:-}" = --full ]; then
     bytes input:0 input:1 marshal output boundary domain digest units/copy:7 "$@"
 fi
 if [ "$#" = 0 ]; then set -- floatloop:1000 rtexn:3; fi
+if [ "$competitor" = yes ]; then
+  out=$(cd "$out" && pwd)
+  "$here/../wasox.exe" -assemble "$here/stubs.wat" > "$out/stubs.wasm"
+fi
 (
   mkdir -p "$out/add"
   cd "$out/add"
@@ -92,6 +96,14 @@ if [ "$minimum" != 0 ]; then
   (
     mkdir -p "$out/contract"
     cd "$out/contract"
+    cat "$here/prelude.ml" - > helper.ml <<'ML'
+external risky : unit -> unit = "missing_primitive"
+let unused () = risky ()
+let[@inline never] calc a b = a + b
+ML
+    echo 'let result a b = Helper.calc a b' > client.ml
+    "$here/../wasoxc" helper.ml wasox/helper.wasm
+    "$here/../wasoxc" client.ml wasox/client.wasm
     printf '%s\n' 'external risky : unit -> unit = "unknown_primitive"' 'let () = risky ()' > risk.ml
     "$here/../wasoxc" risk.ml wasox/risk.wasm
     "$NODE" --input-type=module - "$here/../env.wasm" <<'JS'
@@ -109,10 +121,13 @@ assert.throws(instance.exports['camlRisk.init'], e => e.is(tag) && e.getArg(tag,
 console.log('risk: ok (unknown call preserves exception)');
 JS
     for op in missing_primitive caml_int_of_string wasox_arg; do
-      printf '(module (import "env" "%s" (func (param i32) (result i32)))
-        (func (export "Caller.init"))
-        (func (export "use") (result i32) (call 0 (i32.const 7))))' "$op" |
-        wasm-as - -o caller.wasm
+      cat > caller.wat <<WAT
+(module
+  (import "env" "$op" (func \$op (param i32) (result i32)))
+  (func (export "Caller.init"))
+  (func (export "use") (result i32) (call \$op (i32.const 7))))
+WAT
+      "$here/../wasox.exe" -assemble caller.wat > caller.wasm
       "$here/../runtime/link.sh" -o dead.wasm caller.wasm
       if "$here/../runtime/link.sh" --export use -o dead.wasm caller.wasm 2> error; then
         echo "accepted invalid import $op" >&2; exit 1
@@ -120,6 +135,78 @@ JS
       grep -F 'caller.wasm' error | grep -F "$op" | grep -F '(param i32) (result i32)'
       "$NODE" -e 'new WebAssembly.Instance(new WebAssembly.Module(require("fs").readFileSync("dead.wasm"))).exports._initialize()'
     done
+    cat > state.wat <<'WAT'
+(module
+  (global $v (export "v") (mut i32) (i32.const 1))
+  (func (export "State.init") (global.set $v (i32.mul (global.get $v) (i32.const 10))))
+  (func (export "read") (result i32) (global.get $v)))
+WAT
+    cat > update.wat <<'WAT'
+(module
+  (import "OCaml" "v" (global $v (mut i32)))
+  (import "OCaml" "v" (global $wrong i32))
+  (func (export "Update.init") (global.set $v (i32.add (global.get $v) (i32.const 2))))
+  (func (export "wrong") (result i32) (global.get $wrong)))
+WAT
+    for u in state update; do "$here/../wasox.exe" -assemble "$u.wat" > "$u.wasm"; done
+    "$NODE" --input-type=module - "$here" <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const here = process.argv[2];
+const { memoryless } = await import(`${here}/module.mjs`);
+const linker = `${here}/../runtime/link.sh`;
+const link = (name, ...units) => {
+  execFileSync(linker, ['--export', name, '-o', 'linked.wasm', ...units],
+    {stdio: 'pipe'});
+  return readFileSync('linked.wasm');
+};
+const pair = ['wasox/helper.wasm', 'wasox/client.wasm'];
+const symbol = (file, prefix) => WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(file)))
+  .find(e => e.kind === 'function' && e.name.startsWith(prefix)).name;
+const result = symbol(pair[1], 'camlClient__result_');
+const sum = link(result, ...pair);
+const module = memoryless(sum);
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const {exports: e} = new WebAssembly.Instance(module);
+assert.deepEqual(Object.keys(e).sort(), ['_initialize', result]);
+e._initialize();
+assert.deepEqual(e[result](14n, 28n, null), [42n, null]);
+assert.throws(() => link(symbol(pair[0], 'camlHelper__unused_'), ...pair), /missing_primitive/);
+assert.throws(() => link('camlHelper', ...pair), /missing_primitive/);
+assert.deepEqual(readFileSync('linked.wasm'), sum);
+console.log(`units: ok (${sum.length} bytes, no imports or memory, dead primitive)`);
+function run(bytes) {
+  const { exports: e } = new WebAssembly.Instance(memoryless(bytes));
+  assert.deepEqual(Object.keys(e).sort(), ['_initialize', 'read']);
+  e._initialize();
+  return e.read();
+}
+const inputs = ['state.wasm', 'update.wasm'];
+const bytes = link('read', ...inputs);
+assert.equal(run(bytes), 12);
+assert.equal(run(link('read', 'update.wasm', 'state.wasm')), 30);
+assert.deepEqual(link('read', ...inputs), bytes);
+assert.throws(() => link('wrong', ...inputs), /update.wasm requires OCaml.v .*state.wasm provides/);
+assert.throws(() => link('read', ...inputs, 'state.wasm'), /duplicate definition/);
+const stale = readFileSync('wasox/risk.wasm');
+stale[stale.length - 1] ^= 1;
+writeFileSync('stale.wasm', stale);
+assert.throws(() => link('read', ...inputs, 'stale.wasm'), /stale.wasm: .*rebuild the unit/);
+assert.deepEqual(readFileSync('linked.wasm'), bytes);
+mkdirSync('blocked.js', {recursive: true});
+mkdirSync('blocked.assets', {recursive: true});
+writeFileSync('blocked.assets/code.wasm', bytes);
+assert.throws(() => execFileSync(linker, ['state.wasm', 'blocked.js'], {stdio: 'pipe'}), /blocked.js/);
+assert.deepEqual(readFileSync('blocked.assets/code.wasm'), bytes);
+if (process.env.WASM_OPT === '1') {
+  assert.throws(() => execFileSync(process.execPath,
+    [`${here}/../runtime/link.mjs`, '.', '-o', 'linked.wasm', ...inputs],
+    {env: {...process.env, PATH: ''}, stdio: 'pipe'}), /WASM_OPT=1 requires wasm-opt/);
+  assert.deepEqual(readFileSync('linked.wasm'), bytes);
+}
+console.log('units: ok (shared state, order, selected export, failed relink)');
+JS
   )
 fi
 capture() {
@@ -188,6 +275,7 @@ const reportPath = `${rt}/../link.json`;
 const report = JSON.parse(readFileSync(reportPath));
 assert.equal(report.jsBytes + report.wasmBytes, bytes);
 const module = memoryless(code);
+assert.ok(WebAssembly.Module.imports(module).every(i => i.module === 'js'), 'unresolved import');
 report.initialPages = 0;
 report.canGrow = false;
 writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
@@ -210,7 +298,7 @@ JS
     flag=; [ $m = lj ] && flag=-link-jsir
     mkdir -p "$d/$m" && (cd "$d" && cp "${srcs[@]}" "$m/")
     (cd "$d/$m" && PATH="$OX/bin:$PATH" ocamlopt -target wasm_of_ocaml $flag -O3 $opaque "${srcs[@]}" \
-      "$here/stubs.wat" "$here/stubs.js" -o "$name.js") > "$d/$m.log" 2>&1 \
+      "$out/stubs.wasm" "$here/stubs.js" -o "$name.js") > "$d/$m.log" 2>&1 \
       || { cat "$d/$m.log"; exit 1; }
   done
   (cd "$d" && capture native ./native.exe)
