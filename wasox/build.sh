@@ -12,3 +12,25 @@ mkdir -p runtime/_build
 ./wasox.exe -runtime > runtime/_build/runtime.wat
 ./wasox.exe -assemble runtime/_build/runtime.wat > runtime/_build/runtime.wasm
 ./wasox.exe -assemble runtime/stubs.wat > runtime/_build/stubs.wasm
+lib=$(mktemp -d "$here/runtime/_build/stdlib.XXXXXXXX")
+trap 'rm -rf "$lib"' EXIT
+src=$OX/lib/ocaml
+cp -f "$src"/{camlinternal*,stdlib*,std_exit}.cmi "$lib/"
+(cd "$src" && awk -f "$here/../stdlib/expand_module_aliases.awk" stdlib.ml) > "$lib/stdlib.ml"
+for name in camlinternalFormatBasics camlinternalAtomic stdlib either sys obj camlinternalLazy \
+    lazy seq option pair result bool char uchar list int array bytes string int32 nativeint \
+    int64 float buffer set map camlinternalFormat printf printexc fun in_channel out_channel callback \
+    atomic mutex condition domain bigarray digest random hashtbl camlinternalOO oo camlinternalMod \
+    gc dynarray queue stack weak ephemeron format scanf lexing parsing filename moreLabels effect std_exit; do
+  dir=$src
+  case "$name" in
+    stdlib) unit=stdlib; dir=$lib ;;
+    camlinternal*|std_exit) unit=$name ;;
+    *) unit=stdlib__${name^} ;;
+  esac
+  (cd "$dir" && "$here/wasox.exe" -o "$lib/$unit.wasm" -stdlib-unit "$name.ml" "$lib/$unit")
+  if [ "$unit" != std_exit ]; then echo "$unit" >> "$lib/order"; fi
+done
+if [ -d runtime/_build/stdlib ]; then mv runtime/_build/stdlib "$lib/previous"; fi
+mv "$lib" runtime/_build/stdlib
+rm -rf runtime/_build/stdlib/previous

@@ -10,9 +10,16 @@ type operation = Inline | Compare | Copy | Arity | Raising | External
 let operation = function
   | "caml_compare" | "caml_equal" | "caml_notequal" | "caml_lessthan"
   | "caml_lessequal" | "caml_greaterthan" | "caml_greaterequal" -> Compare
-  | "caml_obj_dup" | "caml_obj_with_tag" | "caml_update_dummy" -> Copy
+  | "caml_obj_dup" | "caml_obj_with_tag" | "caml_update_dummy" | "caml_weak_get_copy" -> Copy
   | "caml_is_last_arg" -> Arity
-  | "caml_int_of_string" | "caml_create_bytes" | "caml_with_async_exns"
+  | "caml_int_of_string" | "caml_int32_of_string_unboxed" | "caml_int64_of_string_unboxed"
+  | "caml_int32_of_string" | "caml_int64_of_string" | "caml_nativeint_of_string"
+  | "caml_sys_is_regular_file" | "caml_ba_set_1" | "caml_ba_dim"
+  | "caml_lex_engine" | "caml_new_lex_engine" | "caml_set_parser_trace"
+  | "caml_nativeint_of_string_unboxed" | "caml_float_of_string" | "caml_create_bytes"
+  | "caml_with_async_exns" | "caml_array_make" | "caml_ml_mutex_lock"
+  | "caml_ml_mutex_unlock" | "caml_ml_gc_ramp_up" | "caml_ba_blit" | "caml_sys_getenv"
+  | "caml_floatarray_create" | "caml_floatarray_make_unboxed" | "caml_array_create_float"
   | "caml_ba_create" | "caml_ba_get_1" | "caml_sys_open" | "caml_hash_exn" -> Raising
   | name -> if List.mem name provided then Inline else External
 
@@ -30,7 +37,8 @@ let bytes = "$bytes", Wasox_wasm.Array I8
 
 let groups =
   let open Wasox_wasm in
-  [ [block]; [bytes]; ["$float", Struct [F64]]; ["$float_array", Array F64];
+  [ [block]; [bytes]; ["$bigarray", Struct [I32; Ref "$block"; Ref "array"]];
+    ["$float", Struct [F64]]; ["$float_array", Array F64];
     ["$large", Struct [I64]]; ["$apply1", Func ([Eqref; Eqref], [Eqref; Eqref])];
     [ "$int32", Struct [I32]; "$int64", Struct [I64]; "$nativeint", Struct [I64];
       "$float32", Struct [F32]; "$mixed", Sub (false, None, [I32]); "$vec128", Struct [V128];
@@ -75,7 +83,7 @@ let integers =
         Else; Get "$x"; New "$large"; End ];
     func "$unbox_int" ["$x", Eqref] [I64]
       [ Get "$x"; Test "i31"; If (Some I64); Get "$x"; Cast "i31"; Op "i31.get_s";
-        Op "i64.extend_i32_s"; Else; Get "$x"; Cast "$large"; Field ("$large", 0); End ] ]
+         Op "i64.extend_i32_s"; Else; Get "$x"; Cast "$large"; Field ("$large", 0); End ] ]
 
 let funcs =
   let b = Buffer.create 512 in
@@ -83,6 +91,22 @@ let funcs =
   Buffer.contents b ^
   {|  (func $is_int (param $x eqref) (result i32)
     (i32.or (ref.test (ref i31) (local.get $x)) (ref.test (ref $large) (local.get $x))))
+  (func $untag_immediate (param $x (ref eq)) (result i64)
+    (if (call $is_int (local.get $x)) (then (return_call $unbox_int (local.get $x))))
+    (i64.const 1))
+  (func $public_method (param $table (ref $block)) (param $key i64) (result (ref eq))
+    (local $lo i32) (local $hi i32) (local $mid i32)
+    (local.set $hi (i31.get_u (ref.cast (ref i31) (array.get $block (local.get $table) (i32.const 1)))))
+    (loop $search
+      (if (i32.lt_u (local.get $lo) (local.get $hi))
+        (then
+          (local.set $mid (i32.shr_u (i32.add (local.get $lo) (local.get $hi)) (i32.const 1)))
+          (if (i64.lt_s (call $unbox_int (array.get $block (local.get $table)
+                (i32.add (i32.const 4) (i32.mul (local.get $mid) (i32.const 2))))) (local.get $key))
+            (then (local.set $lo (i32.add (local.get $mid) (i32.const 1))))
+            (else (local.set $hi (local.get $mid))))
+          (br $search))))
+    (array.get $block (local.get $table) (i32.add (i32.const 3) (i32.mul (local.get $lo) (i32.const 2)))))
   (func $phys_equal (param $a eqref) (param $b eqref) (result i32)
     (if (result i32) (ref.eq (local.get $a) (local.get $b))
       (then (i32.const 1))
@@ -218,6 +242,19 @@ let emit () =
   print_endline "(module";
   print_string types;
   fragment "imports";
+  let math params ops =
+    List.iter (fun name ->
+        let symbol = if String.starts_with ~prefix:"caml_" name
+          then String.sub name 5 (String.length name - 5) else name in
+        Printf.printf "  (import \"js\" \"%s\" (func $%s (param %s) (result f64)))\n  (export \"%s\" (func $%s))\n"
+          symbol symbol params name symbol) ops
+  in
+  math "f64" ["acos"; "atan"; "ceil"; "cosh"; "exp"; "floor"; "log"; "log10"; "sinh"; "tan"; "tanh";
+              "caml_acosh"; "caml_asinh"; "caml_atanh"; "caml_cbrt"; "caml_erf"; "caml_erfc";
+              "caml_exp2"; "caml_expm1"; "caml_log1p"; "caml_log2"; "caml_round"; "caml_trunc"];
+  math "f64 f64" ["caml_nextafter"; "caml_hypot"];
+  math "f64 f64 f64" ["caml_fma"];
+  math "f64 i64" ["caml_ldexp_float_unboxed"];
   print_string funcs;
   List.iteri (fun i name ->
       Printf.printf {|  (global $%s (export "caml_exn_%s") (ref eq)
@@ -229,13 +266,26 @@ let emit () =
     [ "uncaught", "Printexc.handle_uncaught_exception"; "at_exit", "Pervasives.do_at_exit";
        "bad_copy", "Obj.dup"; "bad_block", "Obj.new_block"; "functional", "compare: functional value";
        "compare_mixed", "compare: mixed block value"; "hash_mixed", "hash: mixed block value";
-      "bad_number", "int_of_string"; "bad_length", "Bytes.create"; "bad_index", "index out of bounds";
-      "bad_ba", "Bigarray.create"; "bad_format", "format_int";
+      "bad_number", "int_of_string"; "bad_int64", "Int64.of_string";
+      "bad_int32", "Int32.of_string"; "bad_nativeint", "Nativeint.of_string";
+      "bad_float", "float_of_string";
+      "already_resumed", "Effect.Continuation_already_resumed"; "unhandled", "Effect.Unhandled";
+      "bad_length", "Bytes.create"; "bad_index", "index out of bounds";
+      "bad_ba", "Bigarray.create"; "bad_format", "format_int"; "bad_array", "Array.make";
+      "bad_floatarray", "Float.Array.create";
+       "bad_fd", "Bad file descriptor";
+       "bad_lock", "Mutex.lock: Resource deadlock avoided";
+       "bad_unlock", "Mutex.unlock: Operation not permitted";
+       "bad_blit", "Bigarray.blit: dimension mismatch";
+       "empty_token", "lexing: empty token"; "parser_trace", "parser tracing is unavailable";
       "bad_flags", "open: unsupported flags"; "no_spawn", "Domain.spawn is not supported";
       "unsupported_value", "output_value: unsupported value"; "bad_value", "input_value: ill-formed message";
       "bad_digest", "Blake2" ];
   fragment "core";
+  fragment "system";
+  fragment "parsing";
   fragment "callbacks";
+  fragment "effects";
   fragment "objects";
   print_endline "  (func $clone_array (param $a (ref array)) (result (ref eq))
     (local $n i32) (local $b (ref array))
@@ -263,6 +313,13 @@ let emit () =
      "greaterthan", "gt_s"; "greaterequal", "ge_s"];
   fragment "hash";
   fragment "bytes";
+  List.iter (fun (name,op) ->
+      Printf.printf {|  (func (export "caml_bytes_%s") (export "caml_string_%s")
+      (param (ref eq) (ref eq)) (result (ref eq))
+    (ref.i31 (i32.%s_s (call $bytes_order
+      (ref.cast (ref $bytes) (local.get 0)) (ref.cast (ref $bytes) (local.get 1))) (i32.const 0))))
+|} name name op)
+    ["lessequal", "le"; "lessthan", "lt"; "greaterequal", "ge"; "greaterthan", "gt"];
   fragment "channels";
   fragment "marshal";
   fragment "blake2";

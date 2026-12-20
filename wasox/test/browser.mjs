@@ -5,8 +5,21 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 
-const out = process.env.OUT || `${import.meta.dirname}/_build`;
-const cases = [
+const args = process.argv.slice(2);
+const stdlib = args[0] === '--stdlib';
+if (stdlib) args.shift();
+const out = (process.env.OUT || `${import.meta.dirname}/_build`) + (stdlib ? '/stdlib' : '');
+const cases = (stdlib ? [
+  ['comp_int_size', 0, ['int_size', 'max_int is positive', 'max_int bits', 'min_int bits',
+    'max_int text', 'word_size'].map(label => `${label} ok\n`)],
+  ['comp_names', 0, ['2 12 22\n103 204 305\n5 15 25\n4 3 2\n-37\n5 14 2 3\n15 25 35 14 13 12 \n']],
+  ['comp_uncaught', 0, ['before\n', 'at_exit\n',
+    'error:Fatal error: exception Invalid_argument("index out of bounds")\n']],
+  ['rt_deep', 0, ['plain 1000000\nin a handler 1000000\n']],
+  ['rt_effects', 0, ['a million gets and puts', 'effects through 200 handlers',
+    'deep recursion in a fiber', 'dropped continuations', 'exceptions inside', 'inside List.map']
+    .map(label => `${label}: ok\n`)],
+] : [
   ['add', 0, ['42']],
   ['floatloop', 0, ['4607182418800017408']],
   ['floatloop', 2, ['4612811918334230528']],
@@ -16,8 +29,8 @@ const cases = [
   ['rtexn', 0, ['12', '2', '0', '7', '5']],
   ['rtexn', 3, ['113', '212', '319', '403', '513', 'error:Fatal error: exception Rtexn.E(3)\n']],
   ['strings', 6, ['48\nffffffcc\n48000000336\n-48\n']],
-].filter(([name]) => process.argv.length === 2 || process.argv.slice(2).includes(name));
-for (const arg of process.argv.slice(2)) assert.ok(cases.some(([name]) => name === arg), `unknown case ${arg}`);
+]).filter(([name]) => args.length === 0 || args.includes(name));
+for (const arg of args) assert.ok(cases.some(([name]) => name === arg), `unknown case ${arg}`);
 const profile = mkdtempSync(`${tmpdir()}/wasox-chromium-`);
 const server = createServer((request, response) => {
   const match = /^\/(\d+)\/(rt|reference)\/(.*)$/.exec(request.url);
@@ -55,10 +68,13 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 try {
   for (const mode of process.env.WASOX_REFERENCE ? ['reference', 'rt'] : ['rt']) {
     for (const [i, [name, arg, expected]] of cases.entries()) {
-      const { stdout } = await promisify(execFile)(process.env.CHROMIUM || 'chromium',
-        ['--headless', '--disable-gpu', '--no-first-run', `--user-data-dir=${profile}`,
-          '--virtual-time-budget=4000', '--dump-dom', `http://127.0.0.1:${server.address().port}/${i}/${mode}/`]);
-      const observed = JSON.parse(stdout.match(/<body>(.*?)<\/body>/s)[1]);
+      const { stdout, stderr } = await promisify(execFile)(process.env.CHROMIUM || 'chromium',
+        ['--headless', '--disable-gpu', '--no-first-run', '--enable-logging=stderr', `--user-data-dir=${profile}`,
+          '--virtual-time-budget=4000', '--dump-dom', `http://127.0.0.1:${server.address().port}/${i}/${mode}/`],
+        { timeout: 60_000 });
+      const body = stdout.match(/<body>(.*?)<\/body>/s);
+      assert.ok(body, `${mode} ${name}:${arg}: no browser result\n${stderr}`);
+      const observed = JSON.parse(body[1]);
       assert.deepEqual(observed, expected, `${mode} ${name}:${arg}: ${JSON.stringify(observed)}`);
       console.log(`Chromium ${mode} ${name}:${arg}: ok`);
     }

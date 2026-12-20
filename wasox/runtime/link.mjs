@@ -71,15 +71,25 @@ for (const i of host) {
 }
 function launcher() {
   const src = basename(assets);
-  const js = host.map(i => `${i.name}:${binding[i.name]}`);
+  const helpers = new Set();
+  const js = host.map(({name}) => {
+    const entry = binding[name];
+    if (!Array.isArray(entry)) return `${name}:${entry}`;
+    const [helper, value] = entry;
+    helpers.add(helper);
+    return `${name}:${value}`;
+  });
+  const setup = [...helpers].map(make => `const ${make.name}=(${make})();\n`).join('');
+  const initialize = [...helpers].some(make => make.name === 'fibers')
+    ? 'WebAssembly.promising(instance.exports._initialize)' : 'instance.exports._initialize';
   return `(()=>{
 const file=${JSON.stringify(src + '/code.wasm')};
 const node=globalThis.process?.versions?.node;
-const imports={js:{${js.join(',')}}};
+${setup}const imports={js:{${js.join(',')}}};
 const load=node
   ?WebAssembly.instantiate(require("node:fs").readFileSync(__dirname+"/"+file),imports)
   :WebAssembly.instantiateStreaming(fetch(new URL(file,document.currentScript.src)),imports);
-load.then(({instance})=>instance.exports._initialize());
+load.then(({instance})=>${initialize}());
 })();\n`;
 }
 const script = out.endsWith('.js') ? launcher() : '';

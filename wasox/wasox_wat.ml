@@ -196,6 +196,8 @@ let read text =
       tags := (n, fst (signature ts)) :: !tags
     | S [A "export"; A name; S [A "tag"; A id]] ->
       exports := (name,Exn,id) :: !exports
+    | S [A "export"; A name; S [A "func"; A id]] ->
+      exports := (name,Fn,id) :: !exports
     | S (A "func" :: ts) ->
       let n, ts = declaration Fn ts in
       let explicit, ts = match ts with

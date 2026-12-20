@@ -25,14 +25,15 @@ module Backend = struct
     in
     if Sys.getenv_opt "WASOX_DUMP" <> None then
       Format.printf "%a@." Flambda2_terms.Flambda_unit.print r.Flambda2.flambda;
-    Wasox_emit.unit ?binary:!binary ~output:(prefixname ^ ".wat") ~layouts:(prefixname ^ ".wasox")
+    Wasox_emit.unit ?binary:!binary ~library:!Clflags.nopervasives
+      ~output:(prefixname ^ ".wat") ~layouts:(prefixname ^ ".wasox")
       ~code:r.Flambda2.all_code ~reachable:r.Flambda2.reachable_names r.Flambda2.flambda
 end
 
 module C = Optcompile.Make (Backend)
 
 let () =
-  Clflags.set_target Native; Clflags.nopervasives := true; Clflags.no_std_include := true;
+  Clflags.set_target Native; Clflags.no_std_include := true;
   Clflags.Opt_flag_handler.set Oxcaml_flags.opt_flag_handler;
   Clflags.set_o3 ();
   let rec parse = function
@@ -57,13 +58,23 @@ let () =
       print_string (Wasox_wasm.encode_unit (Wasox_wat.read text)); exit 0
     | ["-env"] -> print_string (Wasox_runtime.environment ()); exit 0
     | ["-runtime"] -> Wasox_runtime.emit (); exit 0
+    | ["-stdlib-unit"; src; out] ->
+      Clflags.nopervasives := true;
+      Clflags.no_alias_deps := true;
+      Clflags.cmi_file := Some (out ^ ".cmi");
+      src, out
     | ["-opaque"; src; out] -> Clflags.opaque := true; src, out
     | [src; out] -> src, out
     | _ -> prerr_endline "usage: wasox.exe [-o WASM] [-opaque] SRC OUTPUT_PREFIX | wasox.exe -runtime"; exit 2
   in
   let src, output_prefix = parse (List.tl (Array.to_list Sys.argv)) in
   Clflags.no_cwd := true;
-  Clflags.include_dirs := [{ path = Filename.dirname output_prefix; cmx_guaranteed = false }];
+  let dirs =
+    if !Clflags.nopervasives then []
+    else [Filename.concat (Filename.dirname Sys.executable_name) "runtime/_build/stdlib"]
+  in
+  Clflags.include_dirs := List.map (fun path -> { Clflags.path; cmx_guaranteed = false })
+      (Filename.dirname output_prefix :: dirs);
   try C.implementation ~start_from:Clflags.Compiler_pass.Parsing ~source_file:src
     ~output_prefix ~keep_symbol_tables:false
   with e -> Location.report_exception Format.err_formatter e; exit 2

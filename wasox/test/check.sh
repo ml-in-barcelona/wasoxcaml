@@ -6,9 +6,26 @@ NODE=${NODE:-node}
 out=${OUT:-$here/_build}
 mkdir -p "$out"
 competitor=yes
+stdlib=no
 minimum=0
 if [ "${1:-}" = --no-competitor ]; then competitor=no; shift; fi
-if [ "${1:-}" = --full ]; then
+if [ "${1:-}" = --stdlib ]; then
+  shift
+  stdlib=yes
+  competitor=no
+  out=$out/stdlib
+  if [ "$#" = 0 ]; then
+    root=$here/../../wasm/test
+    samples=("$root"/*.ml "$root"/regress/*.ml)
+    for dir in "$root"/regress/*/; do
+      sources=("$dir"*.ml)
+      if [ -f "${sources[0]}" ]; then samples+=("${dir%/}"); fi
+    done
+    samples=("${samples[@]##*/}")
+    set -- "${samples[@]%.ml}"
+    minimum=58
+  fi
+elif [ "${1:-}" = --full ]; then
   shift
   minimum=68
   if [ "$competitor" = yes ]; then minimum=120; fi
@@ -27,8 +44,7 @@ fi
 (
   mkdir -p "$out/add"
   cd "$out/add"
-  cat "$here/prelude.ml" > add.ml
-  echo 'let add a b = a + b' >> add.ml
+  echo 'let add a b = a + b' > add.ml
   "$here/../wasoxc" add.ml wasox/add.wasm
   cat "$here/prelude.ml" - > scoring.ml <<'ML'
 let[@inline never] delta left right = left - right
@@ -36,7 +52,11 @@ let combine a b = delta (a * b) 987654321 + 5
 let spare a = a + 1
 ML
   "$here/../wasoxc" scoring.ml wasox/scoring.wasm
-  if [ -n "${WASOX_REFERENCE:-}" ]; then "$WASOX_REFERENCE/wasoxc" add.ml old/add.wasm; fi
+  if [ -n "${WASOX_REFERENCE:-}" ]; then
+    mkdir -p reference
+    cat "$here/prelude.ml" add.ml > reference/add.ml
+    "$WASOX_REFERENCE/wasoxc" reference/add.ml old/add.wasm
+  fi
   OX='' JSOO_WASM_SRC='' "$NODE" --input-type=module - "$here" <<'JS'
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -92,7 +112,71 @@ assert.deepEqual(readFileSync('scores.wasm'), scores);
 console.log('scoring: ok (selected exports, overflow, failed relink)');
 JS
 )
-if [ "$minimum" != 0 ]; then
+if [ "$stdlib" = yes ] && [ "$minimum" != 0 ]; then
+  (
+    mkdir -p "$out/unhandled"
+    cd "$out/unhandled"
+    cat > unhandled.ml <<'ML'
+type _ Effect.t += Ask : int Effect.t
+let () = print_int (try Effect.perform Ask with _ -> 42)
+ML
+    cat > saved.ml <<'ML'
+open Effect
+open Effect.Deep
+type _ Effect.t += Ask : int t
+let saved : (int, int) continuation option ref = ref None
+let () =
+  let value = match_with (fun () -> perform Ask + 2) ()
+    { retc = Fun.id; exnc = raise;
+      effc = fun (type a) (e : a Effect.t) -> match e with
+        | Ask -> Some (fun (k : (a, _) continuation) -> saved := Some k; 40)
+        | _ -> None }
+  in
+  let k = Option.get !saved in
+  let resumed = continue k value in
+  try ignore (continue k 0) with Continuation_already_resumed -> print_int resumed
+ML
+    for name in unhandled saved; do
+      flags=(-O3)
+      if [ "$name" = unhandled ]; then flags+=(-linkall); fi
+      "$OX/bin/ocamlopt" "${flags[@]}" "$name.ml" -o native.exe > native.log 2>&1 || { cat native.log; exit 1; }
+      ./native.exe > expected
+      printf 42 | cmp - expected
+      "$here/../wasoxc" "$name.ml" "wasox/$name.wasm" > compile.log 2>&1 || { cat compile.log; exit 1; }
+      "$here/../runtime/link.sh" "wasox/$name.wasm" "rt/$name.js"
+      "$NODE" "rt/$name.js" > answer
+      cmp expected answer
+      echo "$name: ok (effect handling)"
+    done
+    cat > optional.ml <<'ML'
+type _ Effect.t += Prompt : int Effect.t
+let ask () = Effect.perform Prompt
+let sum a b = a + b
+ML
+    "$here/../wasoxc" optional.ml wasox/optional.wasm > compile.log 2>&1 || { cat compile.log; exit 1; }
+    "$NODE" --input-type=module - "$here" <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+const file = 'wasox/optional.wasm';
+const unit = new WebAssembly.Module(readFileSync(file));
+const link = prefix => {
+  const { name } = WebAssembly.Module.exports(unit).find(e => e.kind === 'function' && e.name.startsWith(prefix));
+  execFileSync(`${process.argv[2]}/../runtime/link.sh`, ['--export', name, '-o', 'only.wasm', file]);
+  return [name, new WebAssembly.Module(readFileSync('only.wasm'))];
+};
+const [name, sum] = link('camlOptional__sum_');
+assert.deepEqual(WebAssembly.Module.imports(sum), []);
+const instance = new WebAssembly.Instance(sum);
+instance.exports._initialize();
+assert.deepEqual(instance.exports[name](14n, 28n, null), [42n, null]);
+const [, ask] = link('camlOptional__ask_');
+assert.ok(WebAssembly.Module.imports(ask).some(i => i.name === 'perform'));
+console.log('optional: ok (only the effect export needs JSPI)');
+JS
+  )
+fi
+if [ "$stdlib" = no ] && [ "$minimum" != 0 ]; then
   (
     mkdir -p "$out/contract"
     cd "$out/contract"
@@ -240,18 +324,34 @@ for t in "${tests[@]}"; do
   [[ $rt_only == *" $name "* ]] && builds="rt"
   [ "$t" = mixed:0 ] && builds="rt"
   if [ "$competitor" = no ]; then builds=${builds/sep lj /}; fi
-  if [ -n "${WASOX_REFERENCE:-}" ]; then builds+=" reference"; fi
   expected=0
   case "$name:$arg" in mixed:0|objcb:[1-9]*|objcb:-*|obj:*|rtexn:3|boundary:*) expected=2;; esac
   d=$out/$name$opaque; mkdir -p "$d"
   src=$here units=$name
-  [ -d "$here/$name" ] && { src=$here/$name units=$(cat "$src/order") name=${name##*/}$opaque; }
+  native_stubs=("$here/stubs.c")
+  if [ "$stdlib" = yes ]; then
+    builds=rt
+    native_stubs=()
+    src=$here/../../wasm/test
+    [ -f "$src/$name.ml" ] || src=$src/regress
+    if [ -d "$src/$name" ]; then
+      src=$src/$name
+      order=$(cd "$src" && "$OX/bin/ocamlopt" -depend -sort ./*.ml)
+      units=${order//.ml/}
+    fi
+    case "$name" in comp_uncaught) expected=2;; rt_output) expected=7;; esac
+  elif [ -d "$here/$name" ]; then
+    src=$here/$name units=$(cat "$src/order") name=${name##*/}$opaque
+  fi
+  if [ -n "${WASOX_REFERENCE:-}" ]; then builds+=" reference"; fi
   srcs=() wasms=()
   for u in $units; do
-    cat "$here/prelude.ml" "$src/$u.ml" > "$d/$u.ml"; srcs+=("$u.ml"); wasms+=("wasox/$u.wasm")
+    if [ "$stdlib" = yes ]; then cp "$src/$u.ml" "$d/$u.ml"
+    else cat "$here/prelude.ml" "$src/$u.ml" > "$d/$u.ml"; fi
+    srcs+=("$u.ml"); wasms+=("wasox/$u.wasm")
   done
   if [ "$name" = input ]; then printf 'ZZZ\n' > "$d/sample.txt"; fi
-  (cd "$d" && "$OX/bin/ocamlopt" -O3 $opaque "${srcs[@]}" "$here/stubs.c" -o native.exe) > "$d/native.log" 2>&1 \
+  (cd "$d" && "$OX/bin/ocamlopt" -O3 $opaque "${srcs[@]}" "${native_stubs[@]}" -o native.exe) > "$d/native.log" 2>&1 \
     || { cat "$d/native.log"; exit 1; }
   (cd "$d" && for u in $units; do "$here/../wasoxc" $opaque "$u.ml" "wasox/$u.wasm" || exit; done) > "$d/wasm.log" 2>&1 \
     || { cat "$d/wasm.log"; exit 1; }
@@ -301,7 +401,11 @@ JS
       "$out/stubs.wasm" "$here/stubs.js" -o "$name.js") > "$d/$m.log" 2>&1 \
       || { cat "$d/$m.log"; exit 1; }
   done
-  (cd "$d" && capture native ./native.exe)
+  (
+    cd "$d"
+    if [ "$name" = rt_deep ]; then ulimit -s 65000 2>/dev/null || ulimit -s "$(ulimit -H -s)"; fi
+    capture native ./native.exe
+  )
   for m in $builds; do
     if [ "$m" = wasox ]; then cmd=("$here/../run.mjs" "${wasms[@]}"); else cmd=("$m/$name.js"); fi
     (cd "$d" && capture "$m" "$NODE" "${cmd[@]}")

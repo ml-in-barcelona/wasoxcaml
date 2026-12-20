@@ -48,6 +48,8 @@ Two other reasons:
 ## How it works
 
 - **Driver.** `wasox/driver.ml` instantiates OxCaml's `Optcompile.Make` with a backend that runs `Flambda2.lambda_to_flambda` at `-O3` and hands the result to the emitter. It uses no patches, only `compiler-libs` from OxCaml `5.4.0-ox19`.
+- **Standard library.** `wasox/build.sh` compiles a subset of the installed OxCaml sources against their matching interfaces in `wasox/runtime/_build/stdlib`. The compiler opens `Stdlib` automatically. The linker selects library units, initializes them before the application and runs exit handlers on completion.
+- **Effects.** Programs that use deep handlers suspend and resume Wasm stacks with JavaScript Promise Integration (JSPI). The linker includes the fiber scheduler only when the program needs it. When the compiler can prove a handler discards its continuation, the runtime releases the suspended stack on return.
 - **Emitter.** `wasox/wasox_emit.ml` translates Flambda 2 into Wasm-GC. It writes an executable `.wasm` unit and a `.wat` rendering for inspection:
   - Continuations become `block`, recursive continuations become `loop`, and `Switch` becomes `br_table`.
   - Exceptions travel as a return flag, and each call branches to its exception continuation.
@@ -81,7 +83,7 @@ Each loop runs once inside `main`, so V8 keeps it in its baseline compiler. With
 
 You need:
 
-- OxCaml `5.4.0-ox19`. Set `OX` to its install prefix.
+- OxCaml `5.4.0-ox19`, including the standard library sources and interfaces in `lib/ocaml`. Set `OX` to its install prefix.
 - Node 26.
 
 Build the compiler and its runtime:
@@ -91,19 +93,14 @@ $ export OX=/path/to/oxcaml-5.4.0-ox19
 $ wasox/build.sh
 ```
 
-Compile a file. The Wasm module goes to `_wasox/` next to the source, away from the native `.cmi` and `.cmx` files:
+Compile and run an OCaml program. The Wasm module goes to `_wasox/` next to the source, away from the native `.cmi` and `.cmx` files:
 
 ```shell-session
-$ wasox/wasoxc file.ml
-$ ls _wasox/file.wasm _wasox/file.wat
-_wasox/file.wasm  _wasox/file.wat
-```
-
-Link units against the runtime and run the program:
-
-```shell-session
-$ wasox/runtime/link.sh _wasox/file.wasm out/file.js
-$ node out/file.js
+$ echo 'let () = Printf.printf "sum = %d\n" (List.fold_left (+) 0 [10; 20; 12])' > sum.ml
+$ wasox/wasoxc sum.ml
+$ wasox/runtime/link.sh _wasox/sum.wasm out/sum.js
+$ node out/sum.js
+sum = 42
 ```
 
 For multiple units, list the `.wasm` files in dependency order before `out/file.js`. Use `--export SYMBOL` for each function or global the host needs. Use `-o out/file.wasm` before the inputs to produce a module without a JavaScript launcher.
@@ -111,6 +108,15 @@ For multiple units, list the `.wasm` files in dependency order before `out/file.
 The default build and link work without [Binaryen]. Set `WASM_OPT=1` on `wasox/runtime/link.sh` to run `wasm-opt` on the final module. This can speed up loops that call functions across units. `WASM_OPT=0` keeps the default behavior.
 
 ### Tests
+
+Compare all 21 samples in `wasm/test/*.ml` and 37 regression programs in `wasm/test/regress/` against native OxCaml. Each directory of source files counts as one program. The harness compiles the original sources without a test prelude or C stubs and compares stdout, stderr and exit status. The second command runs a subset in headless Chromium:
+
+```shell-session
+$ wasox/test/check.sh --stdlib
+$ node wasox/test/browser.mjs --stdlib
+```
+
+For a shorter run, pass names after `--stdlib`, for example `wasox/test/check.sh --stdlib fib comp_uncaught`.
 
 `wasox/test/check.sh --no-competitor` compares Wasoxcaml's standard output, standard error and exit code with native OxCaml. A test given as `name:arg` runs with that argument:
 
@@ -131,9 +137,10 @@ Omit `--no-competitor` from `wasox/test/check.sh` to compare against `-target wa
 
 ## Known gaps
 
-- There is no standard library yet. Programs compile with `-nopervasives` and declare the primitives they use, as `wasox/test/prelude.ml` does.
+- The standard library covers the sample and regression programs. Raw `Obj` field access and some Bigarray operations remain unsupported. Backtraces and native GC statistics are unavailable.
+- Execution is single-domain. `Domain.spawn` raises `Failure`. Deep effect handlers require a host with JSPI. Shallow and preemptible handlers remain unsupported.
+- Deep non-tail recursion can exhaust the host stack. The compiler turns direct recursion followed by a tagged integer addition into a loop when it can preserve the exception handler.
 - There is no install step or opam package. The compiler runs from the `wasox/` directory.
-- Effects are not supported.
 - `vec128` values are emitted as `v128`, but SIMD is untested.
 - `local_` values are allocated on the heap.
 - The benchmarks are micro-benchmarks. Larger OxCaml programs, such as n-body with `float#` records and a ray tracer with unboxed vectors, come next.

@@ -34,26 +34,24 @@ let close functions f =
   { f with body; locals }
 
 let startup body =
-  let rec allocations acc = function
-    | Ref_func a :: Ref_func b :: New t :: Global_set g :: rest ->
-      allocations ((g, [Ref_func a; Ref_func b; New t]) :: acc) rest
-    | Ref_func a :: New t :: Global_set g :: rest ->
-      allocations ((g, [Ref_func a; New t]) :: acc) rest
-    | rest -> acc, rest
+  let rec allocations closures = function
+    | Block_result (_, Eqref) :: Ref_func _ :: Ref_func _ :: New _ :: End :: Global_set g :: rest
+    | Block_result (_, Eqref) :: Ref_func _ :: New _ :: End :: Global_set g :: rest ->
+      allocations (g :: closures) rest
+    | rest -> closures, rest
   in
   let closures, body = allocations [] body in
-  let rec fields acc n = function
-    | Op "ref.as_non_null" :: Global_get g :: rest when n > 0 && List.mem_assoc g closures ->
-      fields (Global_get g :: Op "ref.as_non_null" :: acc) (n - 1) rest
-    | Op "ref.i31" :: I32_const tag :: rest when n = 0 ->
-      I32_const tag :: Op "ref.i31" :: acc, List.rev rest
+  let rec fields n = function
+    | Op "ref.as_non_null" :: Global_get g :: rest when n > 0 && List.mem g closures ->
+      fields (n - 1) rest
+    | Op "ref.i31" :: I32_const _ :: Block_result (_, Eqref) :: rest when n = 0 ->
+      List.rev rest
     | _ -> raise Needs_runtime
   in
   match List.rev body with
-  | Op "return" :: (Null | Ref_null "eq") :: Global_get m :: Global_set g
-    :: (Array_fixed (_, n) as array) :: rest when g = m ->
-    let block, effects = fields [array] (n - 1) rest in
-    m, List.rev_append closures [m,block], effects
+  | Op "return" :: Null :: Global_get m :: Global_set g
+    :: End :: Array_fixed (_, n) :: rest when g = m ->
+    m, fields (n - 1) rest
   | _ -> raise Needs_runtime
 
 let write_function b f =
@@ -84,7 +82,7 @@ let write_function b f =
 let standalone ~module_name functions =
   try
     let init = List.find (fun f -> f.name = "$init") functions in
-    let name, _, body = startup init.body in
+    let name, body = startup init.body in
     if name <> module_name then raise Needs_runtime;
     let start = func ~export:"_initialize" "$initialize" [] [] ~locals:init.locals
         body in
@@ -236,6 +234,45 @@ let references resolve = List.map (function
       Try (List.map (fun (t,l) -> Option.map resolve t,l) catches)
     | i -> i)
 
+let split_initializers assignments dependencies projections ~library u =
+  let rec fields g i = function
+    | Global_get field :: Op "ref.as_non_null" :: tail ->
+      Hashtbl.add projections (g,i) field;
+      fields g (i + 1) tail
+    | _ -> ()
+  in
+  let rec allocation acc = function
+    | End :: Global_set g :: rest ->
+      let code = List.rev acc in
+      (match code, rest with
+       | I32_const 0 :: Op "ref.i31" :: values, Global_get result :: _ when library && result = g ->
+         fields g 1 values
+       | _ -> ());
+      Hashtbl.add assignments g code;
+      Hashtbl.replace dependencies g (code @ Hashtbl.find dependencies g);
+      Global_set g :: split rest
+    | i :: rest -> allocation (i :: acc) rest
+    | [] -> invalid_arg "incomplete static allocation"
+  and split = function
+    | Block_result (_, Eqref) :: rest -> allocation [] rest
+    | [Global_get _; Ref_null "eq"; Op "return"] -> [Null; Null; Op "return"]
+    | i :: rest -> i :: split rest
+    | [] -> []
+  in
+  List.iter (fun (name,_,id) ->
+      if String.ends_with ~suffix:".init" name then
+        match Hashtbl.find dependencies id with
+        | Call init :: _ ->
+          let body = split (Hashtbl.find dependencies init) in
+          Hashtbl.replace dependencies init body;
+          (match List.rev body with
+           | Op "return" :: Null :: Null :: prefix ->
+             let early_return = function Op "return" | Tail _ | Tail_ref _ -> true | _ -> false in
+             if not (List.exists early_return prefix) then
+               Hashtbl.replace dependencies id [Call init; Op "drop"; Op "drop"]
+           | _ -> ())
+        | _ -> invalid_arg ("invalid unit initializer: " ^ name)) u.exports
+
 let combine ~runtime keep inputs =
   let pool = Wasox_decode.pool () in
   let symbols = Hashtbl.create 64 and types = Hashtbl.create 64 in
@@ -265,33 +302,61 @@ let combine ~runtime keep inputs =
                          namespace name other file)) u.exports;
     u
   in
-  let units = List.mapi (fun i -> load "OCaml" (Printf.sprintf "u%d." i)) inputs in
-  let stores = Hashtbl.create 8 and closed = Hashtbl.create 32 in
-  let analyze u =
+  let programs = List.mapi (fun i (input,_) -> load "OCaml" (Printf.sprintf "u%d." i) input) inputs in
+  let stdlib = Filename.concat runtime "stdlib" in
+  let needed = Hashtbl.create 16 in
+  let uses_effect_exceptions = function
+    | "wasox_perform" | "wasox_reperform" | "wasox_continue" | "wasox_discontinue" -> true
+    | _ -> false
+  in
+  let scan u =
+    List.iter (fun (m,n,_,_) ->
+        if m = "env" && uses_effect_exceptions n then
+          Hashtbl.replace needed "camlStdlib__Effect" ()
+        else if m = "OCaml" && (String.starts_with ~prefix:"camlStdlib" n ||
+                           String.starts_with ~prefix:"camlCamlinternal" n)
+        then Hashtbl.replace needed n ()) u.imports
+  in
+  List.iter scan programs;
+  let libraries, exit =
+    if Hashtbl.length needed = 0 then [], []
+    else
+      let library name =
+        let path = Filename.concat stdlib (name ^ ".wasm") in
+        let u = load "OCaml" (name ^ ".") (path, In_channel.with_open_bin path In_channel.input_all) in
+        scan u;
+        u
+      in
+      let exit = library "std_exit" in
+      let order = In_channel.with_open_text (Filename.concat stdlib "order") In_channel.input_lines in
+      let units = List.fold_right (fun name acc ->
+          let symbol = "caml" ^ String.capitalize_ascii name in
+          if Hashtbl.mem needed symbol ||
+             Seq.exists (String.starts_with ~prefix:(symbol ^ "__")) (Hashtbl.to_seq_keys needed)
+          then library name :: acc else acc) order []
+      in
+      units, [exit]
+  in
+  let units = libraries @ programs @ exit in
+  let assignments = Hashtbl.create 64 and projections = Hashtbl.create 64 in
+  let split = split_initializers assignments dependencies projections in
+  List.iter (split ~library:true) libraries;
+  List.iter2 (fun (_,generated) u -> if generated then split ~library:false u) inputs programs;
+  let closed = Hashtbl.create 32 in
+  List.iter (fun u ->
     List.iter (fun f ->
         match List.rev f.params with
         | (x,Eqref) :: _ when not (List.mem (Get x) f.body) ->
           Hashtbl.add closed f.name ()
-        | _ -> ()) u.functions;
-    List.iter (fun (n,k,id) ->
-        if k = Fn && String.ends_with ~suffix:".init" n then
-          match Hashtbl.find_opt dependencies id with
-          | Some [Call init; Op "drop"; Op "drop"]
-          | Some [Call init; Set "0"; Op "drop"; Get "0"; Br_on_null 0; Throw _]
-            when Hashtbl.mem dependencies init ->
-            (try
-               let _, assignments, effects = startup (Hashtbl.find dependencies init) in
-               if effects = [] && List.for_all (fun (g,_) -> Hashtbl.mem dependencies g) assignments
-               then (
-                 Hashtbl.add stores id assignments;
-                 Hashtbl.replace dependencies id [];
-                 List.iter (fun (g,body) ->
-                     Hashtbl.replace dependencies g (body @ Hashtbl.find dependencies g))
-                   assignments)
-             with Needs_runtime -> ())
-          | _ -> ()) u.exports
+        | _ -> ()) u.functions) programs;
+  let projection id i =
+    match Hashtbl.find_opt imports id with
+    | Some (_,"OCaml",n,Global (Mutable Eqref)) ->
+      (match Hashtbl.find_opt symbols ("OCaml",n) with
+       | Some (_,g) -> Hashtbl.find_opt projections (g,i)
+       | None -> None)
+    | _ -> None
   in
-  List.iter analyze units;
   let unused_argument id =
     match Hashtbl.find_opt imports id with
     | Some (_,m,n,_) ->
@@ -301,13 +366,17 @@ let combine ~runtime keep inputs =
     | None -> Hashtbl.mem closed id
   in
   let rec trim = function
+    | Global_get g :: (Cast t :: I32_const i :: Array_get a :: tail as rest) when t = a ->
+      (match projection g i with
+       | Some field -> Global_get field :: Op "ref.as_non_null" :: trim tail
+       | None -> Global_get g :: trim rest)
     | Global_get _ :: ((Call f | Tail f) as call) :: rest when unused_argument f ->
       Null :: call :: trim rest
     | i :: rest -> i :: trim rest
     | [] -> []
   in
   List.iter (fun u -> List.iter (fun f ->
-      if not (Hashtbl.mem stores f.name) then Hashtbl.replace dependencies f.name (trim f.body))
+      Hashtbl.replace dependencies f.name (trim (Hashtbl.find dependencies f.name)))
       u.functions) units;
   let library file =
     let path = Filename.concat runtime file in
@@ -323,7 +392,10 @@ let combine ~runtime keep inputs =
       Hashtbl.add marked id ();
       match Hashtbl.find_opt imports id with
       | None ->
-        ignore (references (fun n -> visit n; n) (Hashtbl.find dependencies id))
+        let body = List.filter (function
+            | Global_set g -> not (Hashtbl.mem assignments g)
+            | _ -> true) (Hashtbl.find dependencies id) in
+        ignore (references (fun n -> visit n; n) body)
       | Some (_, "js", _, _) -> ()
       | Some (file,m,n,expected) ->
         let target = require file m n expected in
@@ -339,6 +411,8 @@ let combine ~runtime keep inputs =
       if actual <> expected then error (provider ^ " provides " ^ describe actual);
       if m = "env" && provider <> Filename.concat runtime "stubs.wasm" then
         Hashtbl.replace required n ();
+      if m = "env" && uses_effect_exceptions n then
+        ignore (require file "OCaml" "camlStdlib__Effect.init" (Function ([],[])));
       visit id;
       id
   in
@@ -346,21 +420,28 @@ let combine ~runtime keep inputs =
       match Hashtbl.find_opt symbols ("OCaml",name) with
       | None -> invalid_arg ("unknown export: " ^ name)
       | Some (_,id) -> visit id; name,kind (Hashtbl.find types id),id) keep in
-  let start suffix =
+  let start suffix units =
     List.concat_map (fun u ->
         List.filter_map (fun (n,_,_) ->
             if String.ends_with ~suffix n then
               Some (Call (require "startup" "OCaml" n (Function ([],[]))))
             else None) u.exports) units
   in
-  let inits = start ".init" in
-  if inits = [] then invalid_arg "no unit initializers";
+  let main = start ".init" programs in
+  if main = [] then invalid_arg "no unit initializers";
+  let used u =
+    List.exists (fun (_,_,id) -> Hashtbl.mem marked id) u.exports ||
+    List.exists (fun (id,_,_,_) -> Hashtbl.mem marked id) u.globals
+  in
+  let finish = if List.exists used libraries then start ".init" exit else [] in
+  let inits = List.fold_right (fun u rest ->
+      if used u then start ".init" [u] @ rest else rest) libraries (main @ finish) in
   let needs action =
     Hashtbl.fold (fun n () yes -> yes || Wasox_runtime.operation n = action) required false
   in
   let registrations =
-    (if needs Copy then start ".register_copy" else [])
-    @ (if needs Arity then start ".register_arity" else [])
+    (if needs Copy then start ".register_copy" (List.filter used units) else [])
+    @ (if needs Arity then start ".register_arity" (List.filter used units) else [])
   in
   let calls = registrations @ inits in
   let init = func "$initialize" [] [] in
@@ -392,10 +473,10 @@ let combine ~runtime keep inputs =
   let functions = List.concat_map (fun u ->
        List.filter_map (fun f ->
            if not (live f.name) then None else
-           let body = match Hashtbl.find_opt stores f.name with
-             | Some assignments -> List.concat_map (fun (g,code) ->
-                 if live g then code @ [Global_set g] else []) assignments
-             | None -> Hashtbl.find dependencies f.name
+            let body = List.concat_map (function
+                  | Global_set g as store when Hashtbl.mem assignments g ->
+                    if live g then Hashtbl.find assignments g @ [store] else []
+                  | i -> [i]) (Hashtbl.find dependencies f.name)
            in
            Some {f with body = references resolve body})
         u.functions) all @ List.map (fun f -> {f with body = references resolve f.body}) startup in
@@ -412,10 +493,10 @@ let link ~runtime keep inputs =
         if size = 0 then None
         else try metadata ~size bytes with Invalid_argument msg -> invalid_arg (file ^ ": " ^ msg)
       in
-      (file,bytes),info) inputs
+    (file,bytes),size <> 0,info) inputs
   in
   match units with
-  | [_,Some functions] when List.for_all (fun n ->
+  | [_,_,Some functions] when List.for_all (fun n ->
       List.exists (fun f -> f.export = Some n) functions) keep ->
     link_closed keep functions, []
-  | _ -> combine ~runtime keep (List.map fst units)
+  | _ -> combine ~runtime keep (List.map (fun (input,generated,_) -> input,generated) units)
