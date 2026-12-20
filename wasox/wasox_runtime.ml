@@ -25,44 +25,63 @@ let padded =
 let pad_of ty =
   if ty = "$float32_array" then "f32.reinterpret_i32", "i32.reinterpret_f32" else "", ""
 
-let types =
-  {|  (type $block (array (mut (ref eq))))
-  (type $bytes (array (mut i8)))
-  (type $float (struct (field f64)))
-  (type $float_array (array (mut f64)))
-  (type $large (struct (field i64)))
-  (type $apply1 (func (param eqref eqref) (result eqref eqref)))
-  (rec
-    (type $int32 (struct (field i32)))
-    (type $int64 (struct (field i64)))
-    (type $nativeint (struct (field i64)))
-    (type $float32 (struct (field f32)))
-    (type $mixed (sub (struct (field i32))))
-    (type $vec128 (struct (field v128)))
-    (type $float32_array (array (mut f32)))
-    (type $int_array (array (mut i64)))
-    (type $int64_array (array (mut i64)))
-    (type $int32_array (array (mut i32)))
-    (type $int16_array (array (mut i32)))
-    (type $int8_array (array (mut i32)))
-    (type $nativeint_array (array (mut i64)))
-    (type $vec128_array (array (mut v128)))
-    (type $closure (sub (struct (field (ref $apply1)))))
-    (type $pap (sub final $closure
-      (struct (field (ref $apply1)) (field (ref $closure)) (field (ref $block))))))
-|}
+let block = "$block", Wasox_wasm.Array (Ref "eq")
+let bytes = "$bytes", Wasox_wasm.Array I8
+
+let groups =
+  let open Wasox_wasm in
+  [ [block]; [bytes]; ["$float", Struct [F64]]; ["$float_array", Array F64];
+    ["$large", Struct [I64]]; ["$apply1", Func ([Eqref; Eqref], [Eqref; Eqref])];
+    [ "$int32", Struct [I32]; "$int64", Struct [I64]; "$nativeint", Struct [I64];
+      "$float32", Struct [F32]; "$mixed", Sub (false, None, [I32]); "$vec128", Struct [V128];
+      "$float32_array", Array F32; "$int_array", Array I64; "$int64_array", Array I64;
+      "$int32_array", Array I32; "$int16_array", Array I32; "$int8_array", Array I32;
+      "$nativeint_array", Array I64; "$vec128_array", Array V128;
+      "$closure", Sub (false, None, [Ref "$apply1"]);
+      "$pap", Sub (true, Some "$closure", [Ref "$apply1"; Ref "$closure"; Ref "$block"]) ] ]
+
+let types = Wasox_wasm.print_groups groups
+
+let exceptions =
+  [ "Out_of_memory"; "Sys_error"; "Failure"; "Invalid_argument"; "End_of_file";
+    "Division_by_zero"; "Not_found"; "Match_failure"; "Stack_overflow"; "Sys_blocked_io";
+    "Assert_failure"; "Undefined_recursive_module"; "Out_of_fibers" ]
+
+let environment () =
+  let open Wasox_wasm in
+  let groups =
+    [ [block]; [bytes]; ["$null", Struct []];
+      ["$wasox_copy", Func ([Ref "eq"; I32; Eqref], [Eqref])];
+      ["$wasox_arity", Func ([Ref "eq"], [I32])] ]
+  in
+  let globals =
+    ("$null", Some "null", Ref "eq", false, [New "$null"]) ::
+    List.mapi (fun i name ->
+        "$" ^ name, Some ("caml_exn_" ^ name), Ref "eq", false,
+        [I32_const 248; Op "ref.i31"; Array_fixed ("$bytes", 0);
+         I32_const (-1 - i); Op "ref.i31"; Array_fixed ("$block", 3)]) exceptions
+  in
+  let registration kind =
+    func ~export:("wasox_register_" ^ kind) ("$" ^ kind) ["$f", Ref ("$wasox_" ^ kind)] [] []
+  in
+  encode ~groups ~globals ~tags:["$exn", Some "ocaml_exception", [Ref "eq"]]
+    [registration "copy"; registration "arity"]
+
+let integers =
+  let open Wasox_wasm in
+  [ func "$box_int" ["$x", I64] [Eqref]
+      [ Get "$x"; I64_const 0x40000000L; Op "i64.add"; I64_const 0x80000000L;
+        Op "i64.lt_u"; If (Some Eqref); Get "$x"; Op "i32.wrap_i64"; Op "ref.i31";
+        Else; Get "$x"; New "$large"; End ];
+    func "$unbox_int" ["$x", Eqref] [I64]
+      [ Get "$x"; Test "i31"; If (Some I64); Get "$x"; Cast "i31"; Op "i31.get_s";
+        Op "i64.extend_i32_s"; Else; Get "$x"; Cast "$large"; Field ("$large", 0); End ] ]
 
 let funcs =
-  {|  (func $box_int (param $x i64) (result eqref)
-    (if (result eqref)
-      (i64.lt_u (i64.add (local.get $x) (i64.const 0x40000000)) (i64.const 0x80000000))
-      (then (ref.i31 (i32.wrap_i64 (local.get $x))))
-      (else (struct.new $large (local.get $x)))))
-  (func $unbox_int (param $x eqref) (result i64)
-    (if (result i64) (ref.test (ref i31) (local.get $x))
-      (then (i64.extend_i32_s (i31.get_s (ref.cast (ref i31) (local.get $x)))))
-      (else (struct.get $large 0 (ref.cast (ref $large) (local.get $x))))))
-  (func $is_int (param $x eqref) (result i32)
+  let b = Buffer.create 512 in
+  List.iter (Wasox_wasm.print_func b) integers;
+  Buffer.contents b ^
+  {|  (func $is_int (param $x eqref) (result i32)
     (i32.or (ref.test (ref i31) (local.get $x)) (ref.test (ref $large) (local.get $x))))
   (func $phys_equal (param $a eqref) (param $b eqref) (result i32)
     (if (result i32) (ref.eq (local.get $a) (local.get $b))
@@ -204,9 +223,7 @@ let emit () =
       Printf.printf {|  (global $%s (export "caml_exn_%s") (ref eq)
     (array.new_fixed $block 3 (ref.i31 (i32.const 248)) %s (ref.i31 (i32.const %d))))
 |} name name (literal name) (-1 - i))
-    [ "Out_of_memory"; "Sys_error"; "Failure"; "Invalid_argument"; "End_of_file";
-      "Division_by_zero"; "Not_found"; "Match_failure"; "Stack_overflow"; "Sys_blocked_io";
-      "Assert_failure"; "Undefined_recursive_module"; "Out_of_fibers" ];
+    exceptions;
   List.iter (fun (id, message) ->
       Printf.printf "  (global $%s (ref $bytes) %s)\n" id (literal message))
     [ "uncaught", "Printexc.handle_uncaught_exception"; "at_exit", "Pervasives.do_at_exit";

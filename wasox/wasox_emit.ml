@@ -1,6 +1,7 @@
 open! Flambda.Import
 module K = Flambda_kind
 module P = Flambda_primitive
+module W = Wasox_wasm
 
 let unsupported fmt = Misc.fatal_errorf ("Wasoxcaml: unsupported " ^^ fmt)
 
@@ -13,13 +14,15 @@ type repr =
   | I64
   | V128
 
-let wasm_type = function
-  | Ref -> "eqref"
-  | Int | I64 -> "i64"
-  | F64 -> "f64"
-  | F32 -> "f32"
-  | I32 -> "i32"
-  | V128 -> "v128"
+let value : repr -> W.value = function
+  | Ref -> Eqref
+  | Int | I64 -> I64
+  | F64 -> F64
+  | F32 -> F32
+  | I32 -> I32
+  | V128 -> V128
+
+let wasm_type r = W.value_name (value r)
 
 let repr_of_naked (n : K.Naked_number_kind.t) =
   match n with
@@ -92,6 +95,21 @@ let buf_globals = Buffer.create 1024
 
 let buf_funcs = Buffer.create 65536
 
+let definitions = ref []
+let type_groups = ref []
+let unit_globals = ref []
+let unit_imports = ref []
+let direct = ref true
+
+let define f =
+  definitions := f :: !definitions;
+  W.print_func buf_funcs (W.lower_results f)
+
+let define_type name desc =
+  let group = [name, desc] in
+  type_groups := group :: !type_groups;
+  Buffer.add_string buf_types (W.print_groups [group])
+
 let mixed_types : (string, string list) Hashtbl.t = Hashtbl.create 16
 
 let imports : (string, unit) Hashtbl.t = Hashtbl.create 16
@@ -134,6 +152,11 @@ let dummy_conts : (int * K.Mixed_block_shape.t) Continuation.Map.t ref =
 
 let reset () =
   List.iter Buffer.clear [buf_types; buf_imports; buf_globals; buf_funcs];
+  definitions := [];
+  type_groups := [];
+  unit_globals := [];
+  unit_imports := [];
+  direct := true;
   Hashtbl.reset mixed_types;
   Hashtbl.reset imports;
   Hashtbl.reset globals;
@@ -160,6 +183,11 @@ let symbol_global s =
   if not (Hashtbl.mem globals name)
   then (
     Hashtbl.add globals name ();
+    if Symbol.is_predefined_exception s
+       || not (Compilation_unit.equal (Symbol.compilation_unit s) (Option.get !current_unit))
+    then direct := false
+    else unit_globals := (name, Some (Linkage_name.to_string (Symbol.linkage_name s)),
+                          W.Eqref, true, [W.Null]) :: !unit_globals;
     if Symbol.is_predefined_exception s
     then
       Printf.bprintf buf_imports "  (import \"env\" \"%s\" (global %s (ref eq)))\n"
@@ -193,6 +221,7 @@ let code_sig code_id =
   | None when Code_id.in_compilation_unit code_id (Option.get !current_unit) ->
     unsupported "calls to deleted code %a" Code_id.print code_id
   | None ->
+    direct := false;
     let m = code_meta code_id in
     let sg =
       { fname = code_name code_id;
@@ -294,10 +323,13 @@ type fenv =
   }
 
 type fstate =
-  { b : Buffer.t;
-    mutable locals : (string * repr) list;
-    mutable counter : int
+  { mutable locals : (string * repr) list;
+    mutable body : W.instr list
   }
+
+let state () = { locals = []; body = [] }
+
+let bindings = List.rev_map (fun (n, r) -> n, value r)
 
 let fresh_counter = ref 0
 
@@ -311,7 +343,15 @@ let fresh_label prefix =
   incr fresh_counter;
   Printf.sprintf "$%s%d" prefix !fresh_counter
 
-let ins st fmt = Printf.kbprintf (fun b -> Buffer.add_char b '\n') st.b fmt
+let emit st i =
+  (match i with W.Wat _ -> direct := false | _ -> ());
+  st.body <- i :: st.body
+
+let ins st fmt = Printf.ksprintf (fun s -> emit st (Wat s)) fmt
+
+let op st name =
+  if not (List.mem_assoc name W.opcodes) then direct := false;
+  emit st (Op name)
 
 let null_value st =
   if not (Hashtbl.mem globals "$null")
@@ -325,16 +365,16 @@ let bind_var st env v repr =
   name, { env with vars = Variable.Map.add v (name, repr) env.vars }
 
 let norm63 st =
-  ins st "i64.const 1";
-  ins st "i64.shl";
-  ins st "i64.const 1";
-  ins st "i64.shr_s"
+  emit st (I64_const 1L);
+  op st "i64.shl";
+  emit st (I64_const 1L);
+  op st "i64.shr_s"
 
 let coerce st ~from ~to_ =
   match from, to_ with
   | a, b when a = b -> ()
-  | Ref, Int -> ins st "call $unbox_int"
-  | Int, Ref -> ins st "call $box_int"
+  | Ref, Int -> emit st (Call "$unbox_int")
+  | Int, Ref -> emit st (Call "$box_int")
   | I64, Int -> norm63 st
   | Int, I64 -> ()
   | _ -> Misc.fatal_error "Wasoxcaml: impossible coercion"
@@ -354,18 +394,18 @@ let const_repr (c : Reg_width_const.t) =
 let push_const st (c : Reg_width_const.t) =
   match Reg_width_const.descr c with
   | Tagged_immediate i | Naked_immediate i ->
-    ins st "i64.const %Ld" (Target_ocaml_int.to_int64 i)
+    emit st (I64_const (Target_ocaml_int.to_int64 i))
   | Naked_float f ->
-    ins st "i64.const %Ld" (Numeric_types.Float_by_bit_pattern.to_bits f);
-    ins st "f64.reinterpret_i64"
+    emit st (I64_const (Numeric_types.Float_by_bit_pattern.to_bits f));
+    op st "f64.reinterpret_i64"
   | Naked_float32 f ->
     ins st "i32.const %ld" (Numeric_types.Float32_by_bit_pattern.to_bits f);
     ins st "f32.reinterpret_i32"
   | Naked_int8 i -> ins st "i32.const %d" (Numeric_types.Int8.to_int i)
   | Naked_int16 i -> ins st "i32.const %d" (Numeric_types.Int16.to_int i)
   | Naked_int32 i -> ins st "i32.const %ld" i
-  | Naked_int64 i -> ins st "i64.const %Ld" i
-  | Naked_nativeint i -> ins st "i64.const %Ld" (Targetint_32_64.to_int64 i)
+  | Naked_int64 i -> emit st (I64_const i)
+  | Naked_nativeint i -> emit st (I64_const (Targetint_32_64.to_int64 i))
   | Null -> null_value st
   | _ -> unsupported "constant %a" Reg_width_const.print c
 
@@ -383,16 +423,16 @@ let push_simple_raw st env s =
     ~var:(fun v ~coercion:_ ->
       match Variable.Map.find_opt v env.vars with
       | Some (name, r) ->
-        ins st "local.get %s" name;
+        emit st (Get name);
         r
       | None -> (
         match env.my_closure with
         | Some c when Variable.equal c v ->
-          ins st "local.get $closure";
+          emit st (Get "$closure");
           Ref
         | _ -> Misc.fatal_errorf "Wasoxcaml: unbound %a" Variable.print v))
     ~symbol:(fun sym ~coercion:_ ->
-      ins st "global.get %s" (symbol_global sym);
+      emit st (Global_get (symbol_global sym));
       Ref)
     ~const:(fun c ->
       push_const st c;
@@ -404,7 +444,7 @@ let push_simple st env s repr =
 
 let unit_value st = ins st "(ref.i31 (i32.const 0))"
 
-let bool_of_i32 st = ins st "i64.extend_i32_u"
+let bool_of_i32 st = op st "i64.extend_i32_u"
 
 let array_type (k : P.Array_kind.t) =
   match k with
@@ -494,11 +534,11 @@ let field_access (kind : P.Block_access_kind.t) field =
     let slot = match field_kind with Value_prefix _ -> Ref | Flat_suffix _ -> r in
     `Struct (mixed_type shape, field + 1, r, slot)
 
-let int_binop st (k : K.Standard_int.t) (op : P.binary_int_arith_op) =
+let int_binop st (k : K.Standard_int.t) (arith : P.binary_int_arith_op) =
   let r = repr_of_standard_int k in
   let t = match r with I32 -> "i32" | _ -> "i64" in
   let name =
-    match op with
+    match arith with
     | Add -> "add"
     | Sub -> "sub"
     | Mul -> "mul"
@@ -510,8 +550,8 @@ let int_binop st (k : K.Standard_int.t) (op : P.binary_int_arith_op) =
     | Or -> "or"
     | Xor -> "xor"
   in
-  ins st "%s.%s" t name;
-  (match k, op with
+  op st (t ^ "." ^ name);
+  (match k, arith with
   | (Tagged_immediate | Naked_immediate), (Add | Sub | Mul | Div _ | Mod _) ->
     norm63 st
   | Naked_int8, _ -> ins st "i32.extend8_s"
@@ -565,13 +605,13 @@ let int_comp st env (k : K.Standard_int.t)
   let t = match r with I32 -> "i32" | _ -> "i64" in
   let push x =
     push_simple st env x r;
-    if r = Int then (ins st "i64.const 1"; ins st "i64.shl")
+    if r = Int then (emit st (I64_const 1L); op st "i64.shl")
   in
   match behaviour with
   | Yielding_bool c ->
     push a;
     push b;
-    ins st "%s.%s" t (comparison_suffix c);
+    op st (t ^ "." ^ comparison_suffix c);
     bool_of_i32 st;
     Int
   | Yielding_int_like_compare_functions s ->
@@ -628,7 +668,7 @@ let num_conv st (src : K.Standard_int_or_float.t)
   | (Int | I64), I32 -> ins st "i32.wrap_i64"
   | I32, (Int | I64) -> ins st "i64.extend_i32_s"
   | I32, I32 -> ()
-  | (Int | I64), F64 -> ins st "f64.convert_i64_s"
+  | (Int | I64), F64 -> op st "f64.convert_i64_s"
   | (Int | I64), F32 -> ins st "f32.convert_i64_s"
   | I32, F64 -> ins st "f64.convert_i32_s"
   | I32, F32 -> ins st "f32.convert_i32_s"
@@ -671,11 +711,11 @@ let box_type (b : K.Boxable_number.t) =
   | Naked_vec256 | Naked_vec512 | Naked_mask ->
     unsupported "boxed vectors wider than 128 bits"
 
-let box st (ty, _) = ins st "struct.new %s" ty
+let box st (ty, _) = emit st (New ty)
 
 let unbox st (ty, _) =
-  ins st "ref.cast (ref %s)" ty;
-  ins st "struct.get %s 0" ty
+  emit st (Cast ty);
+  emit st (Field (ty, 0))
 
 let uniform_box : repr -> _ = function
   | Ref | Int -> assert false
@@ -688,16 +728,16 @@ let uniform_box : repr -> _ = function
 let to_uniform st r =
   match r with
   | Ref -> ()
-  | Int -> ins st "call $box_int"
+  | Int -> emit st (Call "$box_int")
   | _ -> box st (uniform_box r)
 
 let of_uniform st r =
   match r with
   | Ref -> ()
-  | Int -> ins st "call $unbox_int"
+  | Int -> emit st (Call "$unbox_int")
   | _ -> unbox st (uniform_box r)
 
-let non_null st r = if r = Ref then ins st "ref.as_non_null"
+let non_null st r = if r = Ref then op st "ref.as_non_null"
 
 let repeat n s = String.concat "" (List.init n (fun _ -> s))
 
@@ -707,13 +747,9 @@ let closure_type n =
   else
     let cl = Printf.sprintf "$closure_%d" n in
     once cl (fun () ->
-        Printf.bprintf buf_types
-          "  (type $fun_%d (func%s (param eqref) (result eqref eqref)))\n" n
-          (repeat n " (param eqref)");
-        Printf.bprintf buf_types
-          "  (type %s (sub $closure (struct (field (ref $apply1)) (field (ref \
-           $fun_%d)))))\n"
-          cl n);
+        let fn = Printf.sprintf "$fun_%d" n in
+        define_type fn (Func (List.init (n + 1) (fun _ -> Eqref), [Eqref; Eqref]));
+        define_type cl (Sub (false, Some "$closure", [Ref "$apply1"; Ref fn])));
     cl
 
 let uniform_arity code_id =
@@ -794,11 +830,18 @@ let add_layout fs arity vs fs_keys =
       (if is_local_unit cu then "" else sanitize (Compilation_unit.full_path_as_string cu) ^ ".")
       (sanitize (Function_slot.name fs)) (Function_slot.stamp fs)
   in
-  Printf.bprintf buf_types "  (type %s (sub final %s (struct (field (ref $apply1))%s%s%s)))\n"
-    cty super
-    (if base = 2 then Printf.sprintf " (field (ref $fun_%d))" (Option.get arity) else "")
-    (String.concat "" (List.map (fun (_, r) -> Printf.sprintf " (field %s)" (wasm_type r)) vs))
-    (repeat (List.length fs_keys) " (field (mut eqref))");
+  let fields =
+    W.Ref "$apply1" ::
+    (if base = 2 then [W.Ref (Printf.sprintf "$fun_%d" (Option.get arity))] else [])
+    @ List.map (fun (_, r) -> value r) vs
+  in
+  if fs_keys = [] then define_type cty (Sub (true, Some super, fields))
+  else (
+    direct := false;
+    Printf.bprintf buf_types "  (type %s (sub final %s (struct%s%s)))\n"
+      cty super
+      (String.concat "" (List.map (fun t -> Printf.sprintf " (field %s)" (W.value_name t)) fields))
+      (repeat (List.length fs_keys) " (field (mut eqref))"));
   let l = { cty; arity; vfields; ffields } in
   closure_layouts := Function_slot.Map.add fs l !closure_layouts;
   l
@@ -893,34 +936,26 @@ let curry_function n =
   let name = Printf.sprintf "$curry_%d" n in
   once name (fun () ->
       let cl = closure_type n in
-      Printf.bprintf buf_funcs
-        "  (func %s (type $apply1) (param $x eqref) (param $c eqref) (result eqref eqref)\n\
-        \    (local $p (ref $pap)) (local $f (ref null $closure)) (local $args (ref null $block))\n\
-        \    (local $len i32)\n\
-        \    (if (ref.test (ref $pap) (local.get $c))\n\
-        \      (then\n\
-        \        (local.set $p (ref.cast (ref $pap) (local.get $c)))\n\
-        \        (local.set $f (struct.get $pap 1 (local.get $p)))\n\
-        \        (local.set $len (array.len (struct.get $pap 2 (local.get $p))))\n\
-        \        (local.set $args\n\
-        \          (array.new $block (ref.as_non_null (local.get $x)) (i32.add (local.get $len) (i32.const 1))))\n\
-        \        (array.copy $block $block (local.get $args) (i32.const 0)\n\
-        \          (struct.get $pap 2 (local.get $p)) (i32.const 0) (local.get $len)))\n\
-        \      (else\n\
-        \        (local.set $f (ref.cast (ref $closure) (local.get $c)))\n\
-        \        (local.set $args (array.new_fixed $block 1 (ref.as_non_null (local.get $x))))))\n\
-        \    (if (i32.eq (array.len (local.get $args)) (i32.const %d))\n\
-        \      (then\n\
-        \        (return_call_ref $fun_%d%s (local.get $f)\n\
-        \          (struct.get %s 1 (ref.cast (ref %s) (local.get $f))))))\n\
-        \    (struct.new $pap (ref.func %s) (ref.as_non_null (local.get $f))\n\
-        \      (ref.as_non_null (local.get $args)))\n\
-        \    (ref.null eq))\n"
-        name n n
-        (String.concat ""
-           (List.init n (fun i ->
-                Printf.sprintf " (array.get $block (local.get $args) (i32.const %d))" i)))
-        cl cl name);
+      let open W in
+      let args = List.init n (fun i -> [Get "$args"; I32_const i; Array_get "$block"]) in
+      define (func name ["$x", Eqref; "$c", Eqref] [Eqref; Eqref]
+        ~locals:["$p", Ref "$pap"; "$f", Nullable "$closure";
+                 "$args", Nullable "$block"; "$len", I32]
+        ([ Get "$c"; Test "$pap"; If None;
+           Get "$c"; Cast "$pap"; Set "$p";
+           Get "$p"; Field ("$pap", 1); Set "$f";
+           Get "$p"; Field ("$pap", 2); Op "array.len"; Set "$len";
+           Get "$x"; Op "ref.as_non_null"; Get "$len"; I32_const 1; Op "i32.add";
+           Array_new "$block"; Set "$args";
+           Get "$args"; I32_const 0; Get "$p"; Field ("$pap", 2); I32_const 0;
+           Get "$len"; Copy "$block"; Else;
+           Get "$c"; Cast "$closure"; Set "$f";
+           Get "$x"; Op "ref.as_non_null"; Array_fixed ("$block", 1); Set "$args"; End;
+           Get "$args"; Op "array.len"; I32_const n; Op "i32.eq"; If None ]
+         @ List.concat args
+         @ [ Get "$f"; Get "$f"; Cast cl; Field (cl, 1); Tail_ref (Printf.sprintf "$fun_%d" n);
+             End; Ref_func name; Get "$f"; Op "ref.as_non_null"; Get "$args";
+             Op "ref.as_non_null"; New "$pap"; Null ])));
   name
 
 let apply_function m =
@@ -966,30 +1001,25 @@ let uniform_entry code_id =
         | [ r ] -> r
         | _ -> unsupported "closures over functions with %d results" (List.length sg.results)
       in
-      let st = { b = Buffer.create 256; locals = []; counter = 0 } in
-      Printf.bprintf st.b "  (func %s (type %s)%s (param $c eqref) (result eqref eqref)\n"
-        name
-        (if n = 1 then "$apply1" else Printf.sprintf "$fun_%d" n)
-        (String.concat "" (List.init n (fun i -> Printf.sprintf " (param $a%d eqref)" i)));
-      ins st "(local $e eqref)";
+      let st = state () in
+      let params = List.init n (fun i -> Printf.sprintf "$a%d" i, W.Eqref) @ ["$c", W.Eqref] in
       List.iteri
         (fun i pr ->
           if tupled
           then (
-            ins st "local.get $a0";
-            ins st "ref.cast (ref $block)";
-            ins st "i32.const %d" (i + 1);
-            ins st "array.get $block")
-          else ins st "local.get $a%d" i;
+             emit st (Get "$a0");
+             emit st (Cast "$block");
+             emit st (I32_const (i + 1));
+             emit st (Array_get "$block"))
+           else emit st (Get (Printf.sprintf "$a%d" i));
           of_uniform st pr)
         sg.params;
-      ins st "local.get $c";
-      ins st "call %s" sg.fname;
-      ins st "local.set $e";
+      emit st (Get "$c");
+      emit st (Call sg.fname);
+      emit st (Set "$e");
       to_uniform st r;
-      ins st "local.get $e";
-      ins st ")";
-      Buffer.add_buffer buf_funcs st.b);
+      emit st (Get "$e");
+      define (W.func name params [Eqref; Eqref] ~locals:["$e", Eqref] (List.rev st.body)));
   name
 
 let primitive st env (p : P.t) : repr option =
@@ -1182,12 +1212,12 @@ let primitive st env (p : P.t) : repr option =
   | Binary (Int_shift (k, op), a, b) -> Some (int_shift st env k op a b)
   | Binary (Int_comp (k, behaviour), a, b) ->
     Some (int_comp st env k behaviour a b)
-  | Binary (Float_arith (w, op), a, b) ->
+  | Binary (Float_arith (w, arith), a, b) ->
     let r, t = match w with Float64 -> F64, "f64" | Float32 -> F32, "f32" in
     push_simple st env a r;
     push_simple st env b r;
-    ins st "%s.%s" t
-      (match op with Add -> "add" | Sub -> "sub" | Mul -> "mul" | Div -> "div");
+    op st (t ^ "." ^
+      (match arith with Add -> "add" | Sub -> "sub" | Mul -> "mul" | Div -> "div"));
     Some r
   | Binary (Float_comp (w, behaviour), a, b) ->
     Some (float_comp st env w behaviour a b)
@@ -1239,15 +1269,15 @@ let set_params st env args params =
       (List.combine args params)
   in
   List.iter (fun (arg, (_, r)) -> push_simple st env arg r) pairs;
-  List.iter (fun (_, (name, _)) -> ins st "local.set %s" name) (List.rev pairs)
+  List.iter (fun (_, (name, _)) -> emit st (Set name)) (List.rev pairs)
 
 let push_dummy st r =
   match r with
-  | Ref -> ins st "ref.null eq"
-  | Int | I64 -> ins st "i64.const 0"
+  | Ref -> emit st Null
+  | Int | I64 -> emit st (I64_const 0L)
   | F64 -> ins st "f64.const 0"
   | F32 -> ins st "f32.const 0"
-  | I32 -> ins st "i32.const 0"
+  | I32 -> emit st (I32_const 0)
   | V128 -> ins st "v128.const i64x2 0 0"
 
 let import_ocaml_exception () =
@@ -1269,7 +1299,7 @@ let raising_import ?(post = "") fname param_types results =
       Printf.bprintf buf_imports
         "  (import \"env\" \"javascript_exception\" (tag $javascript_exception (param externref)))\n\
         \  (import \"env\" \"caml_wrap_exception\" (func $caml_wrap_exception.js (param externref) (result (ref eq))))\n");
-    let st = { b = buf_funcs; locals = []; counter = 0 } in
+    let st = state () in
     ins st "  (func %s%s%s (result eqref) (local $e eqref)" w
       (String.concat "" (List.map (fun t -> " (param " ^ t ^ ")") param_types))
       (String.concat "" (List.map (fun r -> " (result " ^ wasm_type r ^ ")") results));
@@ -1287,7 +1317,8 @@ let raising_import ?(post = "") fname param_types results =
     ins st "end";
     ins st "local.set $e";
     List.iter (push_dummy st) results;
-    ins st "local.get $e)");
+    ins st "local.get $e)";
+    List.iter (fun i -> Printf.bprintf buf_funcs "%s\n" (W.wat i)) (List.rev st.body));
   w
 
 let push_args st env args reprs =
@@ -1303,7 +1334,7 @@ let apply_cont st env ac =
     if List.length args <> List.length params
     then Misc.fatal_errorf "Wasoxcaml: arity mismatch on %a" Continuation.print k;
     set_params st env args params;
-    ins st "br %s" label
+    emit st (Br label)
   | Some (Dispatch { label; params; which; index }) ->
     if List.length args <> List.length params
     then Misc.fatal_errorf "Wasoxcaml: arity mismatch on %a" Continuation.print k;
@@ -1313,9 +1344,10 @@ let apply_cont st env ac =
     ins st "br %s" label
   | Some Return_cont ->
     push_args st env args env.result_opts;
-    ins st "ref.null eq";
-    ins st "return"
+    emit st Null;
+    op st "return"
   | Some Exn_cont -> (
+    direct := false;
     match args with
     | [ bucket ] ->
       List.iter (push_dummy st) env.results;
@@ -1355,14 +1387,14 @@ and let_expr st env l =
           | Singleton v, Simple s ->
             let r = push_simple_raw st env s in
             let name, env = bind_var st env (Bound_var.var v) r in
-            ins st "local.set %s" name;
+            emit st (Set name);
             env
           | Singleton v, Prim (p, _) -> (
             match primitive st env p with
             | None -> env
             | Some r ->
               let name, env = bind_var st env (Bound_var.var v) r in
-              ins st "local.set %s" name;
+              emit st (Set name);
               env)
           | Singleton _, Rec_info _ -> env
           | Set_of_closures vars, Set_of_closures (soc, _) ->
@@ -1400,9 +1432,9 @@ and static_consts st env bound_static consts =
            (fun (_, sym) ->
              let g = symbol_global sym in
              ( (fun () ->
-                 ins st "global.set %s" g;
+                  emit st (Global_set g);
                  pending_symbols := Symbol.Set.remove sym !pending_symbols),
-               fun () -> ins st "global.get %s" g ))
+                fun () -> emit st (Global_get g) ))
            (Function_slot.Lmap.bindings closure_symbols)))
     ~block_like:(fun () sym const -> static_block st env sym const);
   List.iter
@@ -1435,10 +1467,10 @@ and alloc_closures st env soc targets =
       (match decl, l.arity with
       | Deleted _, (None | Some 1) | Code_id _, None -> ins st "ref.func $closure_deleted"
       | Deleted _, Some _ -> unsupported "deleted code in a closure of arity above 1"
-      | Code_id { code_id; _ }, Some 1 -> ins st "ref.func %s" (uniform_entry code_id)
+      | Code_id { code_id; _ }, Some 1 -> emit st (Ref_func (uniform_entry code_id))
       | Code_id { code_id; _ }, Some n ->
-        ins st "ref.func %s" (curry_function n);
-        ins st "ref.func %s" (uniform_entry code_id));
+        emit st (Ref_func (curry_function n));
+        emit st (Ref_func (uniform_entry code_id)));
       List.iter
         (fun (v, (_, r)) ->
           match Misc.Stdlib.String.Map.find_opt v value_slots with
@@ -1449,7 +1481,7 @@ and alloc_closures st env soc targets =
           | None -> push_dummy st r)
         l.vfields;
       List.iter (fun _ -> ins st "ref.null eq") l.ffields;
-      ins st "struct.new %s" l.cty;
+      emit st (New l.cty);
       store ())
     closures;
   List.iter
@@ -1469,7 +1501,7 @@ and alloc_closures st env soc targets =
 
 and static_block st env sym (const : Static_const.t) =
   let set () =
-    ins st "global.set %s" (symbol_global sym);
+    emit st (Global_set (symbol_global sym));
     pending_symbols := Symbol.Set.remove sym !pending_symbols
   in
   let push_field i f =
@@ -1489,9 +1521,10 @@ and static_block st env sym (const : Static_const.t) =
   in
   match const with
   | Block (tag, _, _, fields) ->
-    ins st "(ref.i31 (i32.const %d))" (Tag.to_int (Tag.Scannable.to_tag tag));
+    emit st (I32_const (Tag.to_int (Tag.Scannable.to_tag tag)));
+    emit st (Op "ref.i31");
     List.iteri push_field fields;
-    ins st "array.new_fixed $block %d" (List.length fields + 1);
+    emit st (Array_fixed ("$block", List.length fields + 1));
     set ()
   | Boxed_float x ->
     or_var x F64 (fun f ->
@@ -1588,7 +1621,7 @@ and emit_code code_id code =
         ~my_depth:_
         ~free_names_of_body:_
       ->
-      let st = { b = Buffer.create 4096; locals = []; counter = 0 } in
+      let st = state () in
       let env =
         { vars = Variable.Map.empty;
           conts =
@@ -1620,21 +1653,14 @@ and emit_code code_id code =
           (Bound_parameters.to_list params)
       in
       expr st env body;
-      let b = buf_funcs in
-      Printf.bprintf b "  (func %s" sg.fname;
-      if Code_id.Set.mem code_id !exported_code
-      then Printf.bprintf b " (export \"%s\")" (Linkage_name.to_string (Code_id.linkage_name code_id));
-      List.iter
-        (fun (n, r) -> Printf.bprintf b " (param %s %s)" n (wasm_type r))
-        (List.rev !param_names);
-      Printf.bprintf b " (param $closure eqref)";
-      List.iter (fun r -> Printf.bprintf b " (result %s)" (wasm_type r)) sg.results;
-      Buffer.add_string b " (result eqref)\n";
-      List.iter
-        (fun (n, r) -> Printf.bprintf b "    (local %s %s)\n" n (wasm_type r))
-        (List.rev st.locals);
-      Buffer.add_buffer b st.b;
-      Buffer.add_string b "  )\n")
+      let export =
+        if Code_id.Set.mem code_id !exported_code
+        then Some (Linkage_name.to_string (Code_id.linkage_name code_id))
+        else None
+      in
+      define (W.func ?export sg.fname (bindings !param_names @ ["$closure", Eqref])
+                (List.map value sg.results @ [Eqref]) ~locals:(bindings st.locals)
+                (List.rev st.body)))
 
 and let_cont st env (lc : Flambda.Let_cont_expr.t) =
   match lc with
@@ -1655,9 +1681,9 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
                 conts = Continuation.Map.add k (Label { label; params = ps }) env.conts
               }
             in
-            ins st "block %s" label;
+            emit st (Block label);
             expr st env' body;
-            ins st "end";
+            emit st End;
             expr st henv hbody))
   | Recursive handlers ->
     Recursive_let_cont_handlers.pattern_match handlers
@@ -1679,13 +1705,13 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
                   conts = Continuation.Map.add k (Label { label = loop; params = ps }) henv.conts
                 }
               in
-              ins st "block %s" entry;
+              emit st (Block entry);
               expr st env_body body;
-              ins st "end";
-              ins st "loop %s" loop;
+              emit st End;
+              emit st (Loop loop);
               expr st henv hbody;
-              ins st "end";
-              ins st "unreachable")
+              emit st End;
+              op st "unreachable")
         | handlers ->
           let inv_ps, inv_env = bind_params st env invariant_params in
           let which = fresh_local st "which" I32 in
@@ -1740,8 +1766,8 @@ and apply st env a =
       List.iter2 (fun x r -> push_simple st env x r) present sg.params;
       (match callee with
       | Some c -> push_simple st env c Ref
-      | None -> ins st "ref.null eq");
-      "call " ^ sg.fname, sg.results, true, None
+      | None -> emit st Null);
+      W.Call sg.fname, sg.results, true, None
     | Function { function_call = (Indirect_unknown_arity | Indirect_known_arity _) as fc } ->
       let callee =
         match callee with
@@ -1780,7 +1806,7 @@ and apply st env a =
           Printf.sprintf "call_ref $fun_%d" m
         | _, m -> "call " ^ apply_function m
       in
-      instr, [ Ref ], true, Some r
+      W.Wat instr, [ Ref ], true, Some r
     | C_call { needs_caml_c_call; _ } ->
       let name =
         match callee with
@@ -1807,8 +1833,8 @@ and apply st env a =
           | "v128" -> "(v128.const i64x2 0 0)"
           | t -> Printf.sprintf "(%s.const 0)" t
         in
-        ( Printf.sprintf "(struct.new %s (i32.const %d)%s)" ty tag
-            (String.concat "" (List.map (fun t -> " " ^ zero t) (Hashtbl.find mixed_types ty))),
+        ( W.Wat (Printf.sprintf "(struct.new %s (i32.const %d)%s)" ty tag
+            (String.concat "" (List.map (fun t -> " " ^ zero t) (Hashtbl.find mixed_types ty)))),
           results, false, None )
       | None ->
       List.iter2
@@ -1840,9 +1866,17 @@ and apply st env a =
         | Compare | Raising | Copy -> true
         | Arity | External -> needs_caml_c_call
       in
+      (match name, params, results with
+       | "wasox_arg", [Ref], [(Int | I64)]
+       | "wasox_print_int", [(Int | I64)], [Ref]
+       | "wasox_print_float", [F64], [Ref] when not may_raise ->
+         let ty r = if r = Ref then W.Ref "eq" else value r in
+         if not (List.mem_assoc name !unit_imports)
+         then unit_imports := (name, W.Function (List.map ty params, List.map ty results)) :: !unit_imports
+       | _ -> direct := false);
       if may_raise
-      then "call " ^ raising_import ~post fname (List.map import_type params) results, results, true, None
-      else "call " ^ fname ^ post, results, false, None)
+      then W.Call (raising_import ~post fname (List.map import_type params) results), results, true, None
+      else (if post = "" then W.Call fname else W.Wat ("call " ^ fname ^ post)), results, false, None)
     | _ -> unsupported "indirect, method and effect calls"
   in
   let exn_k = Apply_expr.exn_continuation a in
@@ -1858,17 +1892,20 @@ and apply st env a =
          && result_reprs = env.results
          && is_target (Exn_continuation.exn_handler exn_k) `Exn
          && Exn_continuation.extra_args exn_k = [] ->
-    ins st "return_%s" call_instr
+    (match call_instr with
+     | Call f -> emit st (Tail f)
+     | _ -> ins st "return_%s" (W.wat call_instr))
   | cont ->
-    ins st "%s" call_instr;
+    emit st call_instr;
     let exn = if ocaml then Some (fresh_local st "e" Ref) else None in
-    Option.iter (fun e -> ins st "local.set %s" e) exn;
-    let temps =
-      List.map (fun r -> fresh_local st "r" r, r) result_reprs |> List.rev
-    in
-    List.iter (fun (n, _) -> ins st "local.set %s" n) temps;
-    let temps = List.rev temps in
-    Option.iter (exn_branch st env exn_k) exn;
+    let temps = List.map (fun r -> fresh_local st "r" r, r) result_reprs in
+    let values = List.rev_map fst temps in
+    (match exn with
+     | None -> List.iter (fun n -> emit st (Set n)) values
+     | Some exn ->
+       let check = state () in
+       exn_branch check env exn_k exn;
+       emit st (Results { exn; values; check = List.rev check.body }));
     let temps =
       match uniform_result, temps with
       | Some r, [ (n, Ref) ] when r <> Ref ->
@@ -1880,7 +1917,7 @@ and apply st env a =
       | _ -> temps
     in
     let push_temp (n, r) to_ =
-      ins st "local.get %s" n;
+      emit st (Get n);
       coerce st ~from:r ~to_
     in
     match cont with
@@ -1889,13 +1926,13 @@ and apply st env a =
       match Continuation.Map.find_opt k env.conts with
       | Some Return_cont ->
         List.iter2 push_temp temps env.results;
-        ins st "ref.null eq";
-        ins st "return"
+        emit st Null;
+        op st "return"
       | Some (Label { label; params }) ->
         let params = List.filter_map Fun.id params in
         List.iter2 (fun t (_, r) -> push_temp t r) temps params;
-        List.iter (fun (n, _) -> ins st "local.set %s" n) (List.rev params);
-        ins st "br %s" label
+        List.iter (fun (n, _) -> emit st (Set n)) (List.rev params);
+        emit st (Br label)
       | Some (Dispatch { label; params; which; index }) ->
         let params = List.filter_map Fun.id params in
         List.iter2 (fun t (_, r) -> push_temp t r) temps params;
@@ -1908,10 +1945,10 @@ and apply st env a =
 and exn_branch st env exn_k e =
   let handler = Exn_continuation.exn_handler exn_k in
   let extra = List.map fst (Exn_continuation.extra_args exn_k) in
-  ins st "local.get %s" e;
-  ins st "ref.is_null";
-  ins st "i32.eqz";
-  ins st "if";
+  emit st (Get e);
+  op st "ref.is_null";
+  op st "i32.eqz";
+  emit st (If None);
   (match Continuation.Map.find_opt handler env.conts with
   | Some (Label { label; params = Some (p, Ref) :: rest })
     when List.length extra = List.length rest ->
@@ -1921,10 +1958,10 @@ and exn_branch st env exn_k e =
     ins st "br %s" label
   | Some Exn_cont when extra = [] ->
     List.iter (push_dummy st) env.results;
-    ins st "local.get %s" e;
-    ins st "return"
+    emit st (Get e);
+    op st "return"
   | _ -> Misc.fatal_errorf "Wasoxcaml: bad exception continuation %a" Continuation.print handler);
-  ins st "end"
+  emit st End
 
 and switch st env s =
   let scrutinee = Switch_expr.scrutinee s in
@@ -1934,13 +1971,13 @@ and switch st env s =
   | [ (_, a) ] -> apply_cont st env a
   | [ (0, a0); (1, a1) ] ->
     push_simple st env scrutinee Int;
-    ins st "i32.wrap_i64";
-    ins st "if";
+    op st "i32.wrap_i64";
+    emit st (If None);
     apply_cont st env a1;
-    ins st "else";
+    emit st Else;
     apply_cont st env a0;
-    ins st "end";
-    ins st "unreachable"
+    emit st End;
+    op st "unreachable"
   | _ ->
     let max = List.fold_left (fun m (i, _) -> max m i) 0 arms in
     let labels = List.map (fun (i, a) -> i, fresh_label "arm", a) arms in
@@ -2037,6 +2074,7 @@ let registrations unit_name =
   let h = Buffer.create 256 and b = Buffer.create 1024 in
   if mixed <> []
   then (
+    direct := false;
     Buffer.add_string h
       "  (type $wasox_copy (func (param (ref eq)) (param i32) (param eqref) (result eqref)))\n\
       \  (import \"env\" \"wasox_register_copy\" (func $wasox_register_copy (param (ref $wasox_copy))))\n";
@@ -2069,23 +2107,19 @@ let registrations unit_name =
       unit_name);
   if arities <> []
   then (
+    define_type "$wasox_arity" (Func ([Ref "eq"], [I32]));
+    unit_imports := ("wasox_register_arity", W.Function ([Ref "$wasox_arity"], [])) :: !unit_imports;
     Buffer.add_string h
-      "  (type $wasox_arity (func (param (ref eq)) (result i32)))\n\
-      \  (import \"env\" \"wasox_register_arity\" (func $wasox_register_arity (param (ref $wasox_arity))))\n";
-    Buffer.add_string b
-      "  (elem declare func $closure_arity)\n\
-      \  (func $closure_arity (type $wasox_arity) (param $v (ref eq)) (result i32)\n";
-    List.iter
-      (fun (cl, k) ->
-        Printf.bprintf b "    (if (ref.test (ref %s) (local.get $v)) (then (return (i32.const %d))))\n" cl k)
-      arities;
-    Buffer.add_string b "    (i32.const 0))\n";
-    Printf.bprintf b
-      "  (func (export \"%s.register_arity\") (call $wasox_register_arity (ref.func $closure_arity)))\n"
-      unit_name);
+      "  (import \"env\" \"wasox_register_arity\" (func $wasox_register_arity (param (ref $wasox_arity))))\n";
+    Buffer.add_string b "  (elem declare func $closure_arity)\n";
+    let check (cl, k) = W.[Get "$v"; Test cl; If None; I32_const k; Op "return"; End] in
+    define (W.func "$closure_arity" ["$v", Ref "eq"] [I32]
+              (List.concat_map check arities @ [I32_const 0]));
+    define (W.func ~export:(unit_name ^ ".register_arity") "$register_arity" [] []
+              [Ref_func "$closure_arity"; Call "$wasox_register_arity"]));
   Buffer.contents h, Buffer.contents b
 
-let unit ~output ~layouts ~code ~reachable flambda_unit =
+let unit ?binary ~output ~layouts ~code ~reachable flambda_unit =
   reset ();
   current_unit := Some (Symbol.compilation_unit (Flambda_unit.module_symbol flambda_unit));
   all_code := code;
@@ -2093,7 +2127,7 @@ let unit ~output ~layouts ~code ~reachable flambda_unit =
   collect (Flambda_unit.body flambda_unit);
   layout_closures ();
   write_layouts layouts;
-  let st = { b = Buffer.create 4096; locals = []; counter = 0 } in
+  let st = state () in
   let env =
     { vars = Variable.Map.empty;
       conts =
@@ -2106,9 +2140,21 @@ let unit ~output ~layouts ~code ~reachable flambda_unit =
     }
   in
   expr st env (Flambda_unit.body flambda_unit);
-  import_ocaml_exception ();
   let unit_name = Linkage_name.to_string (Symbol.linkage_name (Flambda_unit.module_symbol flambda_unit)) in
+  define (W.func "$init" [] [Eqref; Eqref] ~locals:(bindings st.locals) (List.rev st.body));
+  let code = List.rev !definitions in
   let reg_decls, reg_funcs = registrations unit_name in
+  let standalone =
+    if !direct then Wasox_link.standalone ~module_name:("$" ^ sanitize unit_name) code
+    else None
+  in
+  let export = unit_name ^ ".init" in
+  if Option.is_some standalone then
+    define (W.func ~export "$initialize" [] [] [Call "$init"; Op "drop"; Op "drop"])
+  else (
+    import_ocaml_exception ();
+    define (W.func ~export "$initialize" [] [] ~locals:["$e", Eqref]
+              [Call "$init"; Set "$e"; Op "drop"; Get "$e"; Br_on_null 0; Throw "$ocaml_exception"]));
   let oc = open_out_bin output in
   output_string oc "(module\n";
   output_string oc Wasox_runtime.types;
@@ -2119,18 +2165,17 @@ let unit ~output ~layouts ~code ~reachable flambda_unit =
   output_string oc Wasox_runtime.funcs;
   output_string oc (Buffer.contents buf_funcs);
   output_string oc reg_funcs;
-  output_string oc "  (func $init (result eqref eqref)\n";
-  List.iter
-    (fun (n, r) -> Printf.fprintf oc "    (local %s %s)\n" n (wasm_type r))
-    (List.rev st.locals);
-  output_string oc (Buffer.contents st.b);
-  output_string oc "  )\n";
-  Printf.fprintf oc
-    "  (func (export \"%s.init\") (local $e eqref)\n\
-    \    call $init\n\
-    \    local.set $e\n\
-    \    drop\n\
-    \    (throw $ocaml_exception (br_on_null 0 (local.get $e))))\n"
-    unit_name;
   output_string oc ")\n";
-  close_out oc
+  close_out oc;
+  match binary, standalone with
+  | Some file, Some metadata ->
+    let functions = Wasox_runtime.integers @ List.rev_map W.lower_results !definitions in
+    let roots = List.filter_map (fun f -> Option.map (fun _ -> f.W.name) f.W.export) functions in
+    let functions, used = W.reachable ~roots functions in
+    let imports = List.filter_map (fun (name, desc) ->
+        if used ("$" ^ name) then Some ("env", name, desc) else None) (List.rev !unit_imports) in
+    let groups = W.used_groups (Wasox_runtime.groups @ List.rev !type_groups) imports functions in
+    let raw = W.encode ~groups ~imports ~globals:(List.rev !unit_globals) functions in
+    let bytes = Wasox_link.with_metadata raw metadata in
+    Out_channel.with_open_bin file (fun oc -> output_string oc bytes)
+  | _ -> ()
