@@ -1510,7 +1510,15 @@ let set_params st env args params =
   let pairs =
     List.filter_map
       (fun (arg, param) ->
-        match param with None -> None | Some p -> Some (arg, p))
+        match param with
+        | None -> None
+        | Some ((name, r) as p) ->
+          let same =
+            Simple.pattern_match' arg
+              ~var:(fun v ~coercion:_ -> Variable.Map.find_opt v env.vars = Some (name, r))
+              ~symbol:(fun _ ~coercion:_ -> false) ~const:(fun _ -> false)
+          in
+          if same then None else Some (arg, p))
       (List.combine args params)
   in
   List.iter (fun (arg, (_, r)) -> push_simple st env arg r) pairs;
@@ -1646,6 +1654,7 @@ let release_unused_continuation (f : W.func) =
     let rec escapes = function
       | Get x :: Tail "$wasox_reperform" :: rest when x = k -> escapes rest
       | Get x :: Set y :: rest when x = k && not (List.mem (Get y) body) -> escapes rest
+      | Get x :: Op "drop" :: rest when x = k -> escapes rest
       | (Get x | Set x | Tee x) :: _ when x = k -> true
       | _ :: rest -> escapes rest
       | [] -> false
@@ -1673,12 +1682,24 @@ let rec expr st env e =
   | Invalid _ -> ins st "unreachable"
 
 and let_expr st env l =
-  Let.pattern_match' l ~f:(fun bound ~num_occurrences_of_bound_vars:_ ~body ->
+  Let.pattern_match' l ~f:(fun bound ~num_occurrences_of_bound_vars ~body ->
+      let unused v =
+        match Variable.Map.find_opt v num_occurrences_of_bound_vars with
+        | Some { Num_occurrences.By_name_mode.normal = Zero; phantom = Zero } -> true
+        | _ -> false
+      in
       match Bound_pattern.name_mode bound with
       | Phantom | In_types -> expr st env body
       | Normal ->
         let env =
           match bound, Let.defining_expr l with
+          | Singleton v, Simple s
+            when Simple.pattern_match' s
+                   ~var:(fun x ~coercion:_ -> Variable.Map.mem x env.vars)
+                   ~symbol:(fun _ ~coercion:_ -> false) ~const:(fun _ -> false) ->
+            let x = Simple.pattern_match' s ~var:(fun x ~coercion:_ -> x)
+                ~symbol:(fun _ ~coercion:_ -> assert false) ~const:(fun _ -> assert false) in
+            { env with vars = Variable.Map.add (Bound_var.var v) (Variable.Map.find x env.vars) env.vars }
           | Singleton v, Simple s ->
             let r = push_simple_raw st env s in
             let name, env = bind_var st env (Bound_var.var v) r in
@@ -1687,6 +1708,7 @@ and let_expr st env l =
           | Singleton v, Prim (p, _) -> (
             match primitive st env p with
             | None -> env
+            | Some _ when unused (Bound_var.var v) -> op st "drop"; env
             | Some r ->
               let name, env = bind_var st env (Bound_var.var v) r in
               emit st (Set name);
