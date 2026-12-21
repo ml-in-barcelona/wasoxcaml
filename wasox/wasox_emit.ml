@@ -361,12 +361,13 @@ type fstate =
     mutable once : Variable.t list;
     mutable dying : (Variable.t * int) list;
     mutable clear : string list;
+    mutable keep_ref : bool;
     library_init : Symbol.t option
   }
 
 let state ?library_init ?self () =
   { locals = []; body = []; library_init; self;
-    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = []; dying = []; clear = [] }
+    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = []; dying = []; clear = []; keep_ref = false }
 
 let bindings = List.rev_map (fun (n, r) -> n, value r)
 
@@ -1184,8 +1185,8 @@ let primitive st env (p : P.t) : repr option =
       ins st "ref.cast (ref %s)" ty;
       ins st "i32.const %d" i;
       ins st "array.get %s" ty;
-      if r = Int && ty = "$block" then unbox_int st;
-      Some r
+      if r = Int && ty = "$block" then (if st.keep_ref then Some Ref else (unbox_int st; Some r))
+      else Some r
     | `Struct (ty, i, r, slot) ->
       ins st "ref.cast (ref %s)" ty;
       ins st "struct.get %s %d" ty i;
@@ -1369,8 +1370,8 @@ let primitive st env (p : P.t) : repr option =
     ins st "ref.cast (ref %s)" ty;
     push_index st env i off;
     ins st "array.get %s" ty;
-    coerce st ~from:elt ~to_:r;
-    Some r
+    if st.keep_ref && elt = Ref && r = Int then Some Ref
+    else (coerce st ~from:elt ~to_:r; Some r)
   | Binary (String_or_bigstring_load ((String | Bytes), width), s, i) ->
     let n, r = byte_access width in
     let t = wasm_type r in
@@ -1743,7 +1744,10 @@ and let_expr st env l =
             emit st (Set name);
             env
           | Singleton v, Prim (p, _) -> (
-            match primitive st env p with
+            st.keep_ref <- used One (Bound_var.var v);
+            let r = primitive st env p in
+            st.keep_ref <- false;
+            match r with
             | None -> env
             | Some _ when unused (Bound_var.var v) ->
               (match st.body with

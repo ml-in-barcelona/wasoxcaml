@@ -184,3 +184,17 @@ let () =
   check "max_wosize" (max_wosize () = Sys.max_array_length);
   check "sizes" (word_size () = size + 1);
   print_endline (if word_size () >= 32 then "word" else "no word")
+
+type pair = { big : int; small : int }
+
+let () =
+  let big = 0x1234567890 in
+  let a = id [| max_int; min_int; big; 5 |] in
+  let b = Array.make 4 0 in
+  for i = 0 to 3 do b.(3 - i) <- a.(i) done;
+  check "array copy" (b.(0) = 5 && b.(1) = big && b.(2) = min_int && b.(3) = max_int);
+  check "array load arith" (a.(0) - 1 = max_int - 1 && a.(2) + 1 = big + 1);
+  check "array load phys" (a.(2) == id big);
+  let p = id { big; small = 3 } in
+  let q = id { big = p.small; small = p.big } in
+  check "field copy" (q.small = big && q.big = 3 && p.big - 1 = big - 1)
