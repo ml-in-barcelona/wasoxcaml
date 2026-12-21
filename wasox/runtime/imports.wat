@@ -22,8 +22,6 @@
   (import "js" "sin" (func $sin (param f64) (result f64)))
   (import "js" "pow" (func $pow (param f64 f64) (result f64)))
   (import "js" "fmod" (func $fmod (param f64 f64) (result f64)))
-  (import "js" "buffer" (func $buffer (result externref)))
-  (import "js" "append" (func $append (param externref externref) (result i32)))
   (import "js" "flush" (func $flush (param i32 externref)))
   (import "js" "open" (func $open (param externref) (result i32)))
   (import "js" "read" (func $read (param i32 i32) (result externref)))

@@ -303,18 +303,6 @@ export const binding = {
     const fraction = precision < 0 ? digits.slice(1).replace(/0+$/, '') : digits.slice(1, precision + 1).padEnd(precision, '0');
     return encode('0x' + digits[0] + (fraction ? '.' + fraction : '') + 'p' + (power >= 0 ? '+' : '') + power);
   },
-  buffer: () => ({ bytes: new Uint8Array(65536), length: 0 }),
-  append: (buffer, bytes) => {
-    const size = buffer.length + bytes.length;
-    if (size > buffer.bytes.length) {
-      const larger = new Uint8Array(size);
-      larger.set(buffer.bytes);
-      buffer.bytes = larger;
-    }
-    buffer.bytes.set(bytes, buffer.length);
-    buffer.length = size;
-    return size >= 65536;
-  },
   open: path => {
     if (!node) throw new Error('File input is unavailable in this browser');
     return require('node:fs').openSync(path, 'r');
@@ -324,9 +312,7 @@ export const binding = {
     return buf.subarray(0, require('node:fs').readSync(fd, buf, 0, len, null));
   },
   close: fd => require('node:fs').closeSync(fd),
-  flush: (fd, buffer) => {
-    if (!buffer.length) return;
-    const bytes = buffer.bytes.subarray(0, buffer.length);
+  flush: (fd, bytes) => {
     if (node) {
       const fs = require('node:fs');
       let pos = 0;
@@ -336,6 +322,5 @@ export const binding = {
       if (fd === 2) console.error(text);
       else console.log(text);
     }
-    buffer.length = 0;
   },
 };

@@ -21,7 +21,7 @@ let close functions f =
   let rec lower = function
     | Results { values; _ } :: rest ->
       Op "drop" :: List.map (fun n -> Set n) values @ lower rest
-    | I64_const 0L :: Call "$box_int" :: Op "ref.as_non_null" :: Call "$wasox_arg" :: rest ->
+    | I32_const 0 :: Op "ref.i31" :: Op "ref.as_non_null" :: Call "$wasox_arg" :: rest ->
       Call "$wasox_js_arg" :: lower rest
     | Global_get _ :: ((Call n | Tail n) as call) :: rest when closed n ->
       Null :: call :: lower rest

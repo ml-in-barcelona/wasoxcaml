@@ -54,3 +54,10 @@ let () =
   match id 1 / id 0 with
   | _ -> print_endline "WRONG"
   | exception Division_by_zero -> print_endline "int division by zero"
+
+let () =
+  print_endline (String.concat " "
+    [ string_of_int (id 0); string_of_int (id (-1073741824)); string_of_int (id 1073741823);
+      Int64.to_string (id Int64.min_int); Int64.to_string (id Int64.max_int);
+      Int32.to_string (id Int32.min_int); Nativeint.to_string (id (-10n));
+      Printf.sprintf "%d|%5d|%-4d|%x|%+d" (id 42) (id (-3)) (id 7) (id 255) (id 9) ])

@@ -332,12 +332,13 @@ type fstate =
     self : (string * string list) option;
     mutable addends : Simple.t Continuation.Map.t;
     mutable accumulating : bool;
+    mutable scratch : (repr * string) list;
     library_init : Symbol.t option
   }
 
 let state ?library_init ?self () =
   { locals = []; body = []; library_init; self;
-    addends = Continuation.Map.empty; accumulating = false }
+    addends = Continuation.Map.empty; accumulating = false; scratch = [] }
 
 let bindings = List.rev_map (fun (n, r) -> n, value r)
 
@@ -380,11 +381,35 @@ let norm63 st =
   emit st (I64_const 1L);
   op st "i64.shr_s"
 
+let scratch st repr =
+  match List.assoc_opt repr st.scratch with
+  | Some x -> x
+  | None ->
+    let x = fresh_local st "scratch" repr in
+    st.scratch <- (repr, x) :: st.scratch;
+    x
+
+let unbox_int st =
+  let x = scratch st Ref in
+  List.iter (emit st)
+    [ W.Tee x; Test "i31"; If (Some W.I64); Get x; Cast "i31"; Op "i31.get_s"; Op "i64.extend_i32_s";
+      Else; Get x; Cast "$large"; Field ("$large", 0); End ]
+
+let box_int st =
+  match st.body with
+  | W.I64_const c :: rest when Int64.add c 0x40000000L >= 0L && Int64.add c 0x40000000L < 0x80000000L ->
+    st.body <- W.Op "ref.i31" :: W.I32_const (Int64.to_int c) :: rest
+  | _ ->
+    let x = scratch st Int in
+    List.iter (emit st)
+      [ W.Tee x; I64_const 0x40000000L; Op "i64.add"; I64_const 0x80000000L; Op "i64.lt_u";
+        If (Some W.Eqref); Get x; Op "i32.wrap_i64"; Op "ref.i31"; Else; Get x; New "$large"; End ]
+
 let coerce st ~from ~to_ =
   match from, to_ with
   | a, b when a = b -> ()
-  | Ref, Int -> emit st (Call "$unbox_int")
-  | Int, Ref -> emit st (Call "$box_int")
+  | Ref, Int -> unbox_int st
+  | Int, Ref -> box_int st
   | I64, Int -> norm63 st
   | Int, I64 -> ()
   | _ -> Misc.fatal_error "Wasoxcaml: impossible coercion"
@@ -760,13 +785,13 @@ let uniform_box : repr -> _ = function
 let to_uniform st r =
   match r with
   | Ref -> ()
-  | Int -> emit st (Call "$box_int")
+  | Int -> box_int st
   | _ -> box st (uniform_box r)
 
 let of_uniform st r =
   match r with
   | Ref -> ()
-  | Int -> emit st (Call "$unbox_int")
+  | Int -> unbox_int st
   | _ -> unbox st (uniform_box r)
 
 let non_null st r = if r = Ref then op st "ref.as_non_null"
@@ -1130,7 +1155,7 @@ let primitive st env (p : P.t) : repr option =
       ins st "ref.cast (ref %s)" ty;
       ins st "i32.const %d" i;
       ins st "array.get %s" ty;
-      if r = Int && ty = "$block" then (ins st "call $unbox_int");
+      if r = Int && ty = "$block" then unbox_int st;
       Some r
     | `Struct (ty, i, r, slot) ->
       ins st "ref.cast (ref %s)" ty;
@@ -2305,6 +2330,7 @@ and apply st env a =
      | Some exn ->
        let check = state () in
        exn_branch check env exn_k exn;
+       st.locals <- check.locals @ st.locals;
        emit st (Results { exn; values; check = List.rev check.body }));
     let temps =
       match uniform_result, temps with
