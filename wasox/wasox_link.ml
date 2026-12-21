@@ -30,7 +30,7 @@ let close functions f =
     | [] -> []
   in
   let body = lower f.body in
-  let locals = List.filter (fun (n, _) -> List.mem (Set n) body || List.mem (Get n) body) f.locals in
+  let locals = List.filter (fun (n, _) -> List.mem (Set n) body || List.mem (Get n) body || List.mem (Tee n) body) f.locals in
   { f with body; locals }
 
 let startup body =
@@ -73,6 +73,7 @@ let write_function b f =
       | I64_const n -> byte b 0x42; Buffer.add_int64_le b n
       | Get n -> byte b 0x20; uint b (local n)
       | Set n -> byte b 0x21; uint b (local n)
+      | Tee n -> byte b 0x22; uint b (local n)
       | Call n -> named 0x10 n | Tail n -> named 0x12 n
       | Block n -> named 0x02 n | Loop n -> named 0x03 n | Br n -> named 0x0c n
       | If None -> byte b 0x04 | Else -> byte b 0x05 | End -> byte b 0x0b
@@ -151,7 +152,7 @@ let read_functions data =
       | 0xfb -> Op "ref.i31"
       | 0x41 -> I32_const (Int32.to_int (String.get_int32_le data (take 4)))
       | 0x42 -> I64_const (String.get_int64_le data (take 8))
-      | 0x20 -> Get (local ()) | 0x21 -> Set (local ())
+      | 0x20 -> Get (local ()) | 0x21 -> Set (local ()) | 0x22 -> Tee (local ())
       | 0x10 -> Call (string ()) | 0x12 -> Tail (string ())
       | 0x02 -> Block (string ()) | 0x03 -> Loop (string ()) | 0x0c -> Br (string ())
       | 0x04 -> If None | 0x05 -> Else | 0x0b -> End | 0xd0 -> Null

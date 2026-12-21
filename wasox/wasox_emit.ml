@@ -101,7 +101,30 @@ let unit_globals = ref []
 let unit_imports = ref []
 let direct = ref true
 
+let drop_unread_tees (f : W.func) =
+  let read = Hashtbl.create 64 and wats = ref [] in
+  let rec scan = function
+    | W.Get x -> Hashtbl.replace read x ()
+    | Wat s -> wats := s :: !wats
+    | Results { check; _ } -> List.iter scan check
+    | _ -> ()
+  in
+  List.iter scan f.body;
+  let in_wat x =
+    List.exists (fun s ->
+        let n = String.length x and m = String.length s in
+        let rec at i = i + n <= m && (String.sub s i n = x || at (i + 1)) in
+        at 0) !wats
+  in
+  let rec keep = function
+    | W.Tee x when not (Hashtbl.mem read x || in_wat x) -> None
+    | Results r -> Some (W.Results { r with check = List.filter_map keep r.check })
+    | i -> Some i
+  in
+  { f with body = List.filter_map keep f.body }
+
 let define f =
+  let f = drop_unread_tees f in
   definitions := f :: !definitions;
   W.print_func buf_funcs (W.lower_results f)
 
@@ -476,7 +499,9 @@ let push_simple_raw st env s =
     ~var:(fun v ~coercion:_ ->
       match Variable.Map.find_opt v env.vars with
       | Some (name, r) ->
-        emit st (Get name);
+        (match st.body with
+         | W.Set x :: rest when x = name -> st.body <- W.Tee name :: rest
+         | _ -> emit st (Get name));
         if List.mem (v, env.loop) st.dying && not (List.mem name st.clear)
         then st.clear <- name :: st.clear;
         r
@@ -497,7 +522,7 @@ let push_simple st env s repr =
   let from = push_simple_raw st env s in
   coerce st ~from ~to_:repr
 
-let unit_value st = ins st "(ref.i31 (i32.const 0))"
+let unit_value st = emit st (I32_const 0); emit st (Op "ref.i31")
 
 let bool_of_i32 st = op st "i64.extend_i32_u"
 
@@ -1720,7 +1745,11 @@ and let_expr st env l =
           | Singleton v, Prim (p, _) -> (
             match primitive st env p with
             | None -> env
-            | Some _ when unused (Bound_var.var v) -> op st "drop"; env
+            | Some _ when unused (Bound_var.var v) ->
+              (match st.body with
+               | W.Op "ref.i31" :: I32_const _ :: rest -> st.body <- rest
+               | _ -> op st "drop");
+              env
             | Some r ->
               let name, env = bind_var st env (Bound_var.var v) r in
               emit st (Set name);
