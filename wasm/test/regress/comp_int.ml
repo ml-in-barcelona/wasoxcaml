@@ -54,3 +54,11 @@ let () =
     (Nativeint.shift_right_logical (id (-1n)) 1 = Nativeint.max_int);
   check "int32 to int" (Int32.to_int (id 5l) = 5);
   check "int64 to int" (Int64.to_int (id 0x1_0000_0005L) land 0xff = 5)
+
+let () =
+  let a = [| 1; 2; 3 |] in
+  let probe i = match a.(id i) with v -> string_of_int v | exception Invalid_argument _ -> "out" in
+  print_endline (String.concat " " (List.map probe [ -1; 0; 2; 3; min_int; max_int ]));
+  check "min < max" (id min_int < id max_int);
+  check "-1 < 0" (id (-1) < id 0);
+  check "compare extremes" (compare (id min_int) (id max_int) = -1)

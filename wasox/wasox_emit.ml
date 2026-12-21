@@ -333,12 +333,13 @@ type fstate =
     mutable addends : Simple.t Continuation.Map.t;
     mutable accumulating : bool;
     mutable scratch : (repr * string) list;
+    mutable once : Variable.t list;
     library_init : Symbol.t option
   }
 
 let state ?library_init ?self () =
   { locals = []; body = []; library_init; self;
-    addends = Continuation.Map.empty; accumulating = false; scratch = [] }
+    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = [] }
 
 let bindings = List.rev_map (fun (n, r) -> n, value r)
 
@@ -660,10 +661,7 @@ let int_comp st env (k : K.Standard_int.t)
     (behaviour : P.signed_or_unsigned P.comparison_behaviour) a b =
   let r = repr_of_standard_int k in
   let t = match r with I32 -> "i32" | _ -> "i64" in
-  let push x =
-    push_simple st env x r;
-    if r = Int then (emit st (I64_const 1L); op st "i64.shl")
-  in
+  let push x = push_simple st env x r in
   match behaviour with
   | Yielding_bool c ->
     push a;
@@ -1683,11 +1681,12 @@ let rec expr st env e =
 
 and let_expr st env l =
   Let.pattern_match' l ~f:(fun bound ~num_occurrences_of_bound_vars ~body ->
-      let unused v =
+      let used n v =
         match Variable.Map.find_opt v num_occurrences_of_bound_vars with
-        | Some { Num_occurrences.By_name_mode.normal = Zero; phantom = Zero } -> true
+        | Some { Num_occurrences.By_name_mode.normal; phantom = Zero } -> normal = n
         | _ -> false
       in
+      let unused = used Num_occurrences.Zero in
       match Bound_pattern.name_mode bound with
       | Phantom | In_types -> expr st env body
       | Normal ->
@@ -1712,6 +1711,7 @@ and let_expr st env l =
             | Some r ->
               let name, env = bind_var st env (Bound_var.var v) r in
               emit st (Set name);
+              if used One (Bound_var.var v) then st.once <- Bound_var.var v :: st.once;
               env)
           | Singleton _, Rec_info _ -> env
           | Set_of_closures vars, Set_of_closures (soc, _) ->
@@ -2418,8 +2418,19 @@ and switch st env s =
   match arms with
   | [ (_, a) ] -> apply_cont st env a
   | [ (0, a0); (1, a1) ] ->
-    push_simple st env scrutinee Int;
-    op st "i32.wrap_i64";
+    let local =
+      Simple.pattern_match' scrutinee
+        ~var:(fun v ~coercion:_ ->
+          if List.exists (Variable.equal v) st.once
+          then Option.map fst (Variable.Map.find_opt v env.vars) else None)
+        ~symbol:(fun _ ~coercion:_ -> None) ~const:(fun _ -> None)
+    in
+    (match st.body, local with
+     | W.Set x :: Op "i64.extend_i32_u" :: rest, Some y when x = y ->
+       st.body <- rest
+     | _ ->
+       push_simple st env scrutinee Int;
+       op st "i32.wrap_i64");
     emit st (If None);
     apply_cont st env a1;
     emit st Else;
