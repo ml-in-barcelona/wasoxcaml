@@ -164,7 +164,7 @@ let instructions ts =
 
 let read text =
   let groups = ref [] and imports = ref [] and globals = ref [] and tags = ref [] in
-  let functions = ref [] and exports = ref [] in
+  let functions = ref [] and exports = ref [] and memory = ref false in
   let rec header k n = function
     | S [A "export"; A e] :: rest -> exports := (e,k,n) :: !exports; header k n rest
     | rest -> n, rest
@@ -217,9 +217,10 @@ let read text =
       let locals = List.mapi (name (List.length ps)) locals in
       functions := func ~locals n (List.mapi (name 0) ps) rs (instructions code) :: !functions
     | S (A "elem" :: A "declare" :: A "func" :: _) -> ()
+    | S [A "memory"; A _] -> memory := true
     | _ -> bad "module field"
   in
   List.iter add (parse text);
   { groups = List.rev !groups; imports = List.rev !imports;
     globals = List.rev !globals; tags = List.rev !tags;
-    functions = List.rev !functions; exports = List.rev !exports }
+    functions = List.rev !functions; exports = List.rev !exports; memory = !memory }

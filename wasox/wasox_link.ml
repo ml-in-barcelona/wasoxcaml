@@ -274,7 +274,7 @@ let split_initializers assignments dependencies projections ~library u =
            | _ -> ())
         | _ -> invalid_arg ("invalid unit initializer: " ^ name)) u.exports
 
-let combine ~runtime keep inputs =
+let combine ~runtime ~wasi keep inputs =
   let pool = Wasox_decode.pool () in
   let symbols = Hashtbl.create 64 and types = Hashtbl.create 64 in
   let dependencies = Hashtbl.create 64 and imports = Hashtbl.create 32 in
@@ -385,7 +385,14 @@ let combine ~runtime keep inputs =
   in
   let stubs = library "stubs.wasm" in
   let support = library "runtime.wasm" in
-  let all = stubs :: support :: units in
+  let host =
+    if wasi then
+      let path = Filename.concat runtime "wasi.wasm" in
+      [load "js" "wasi.wasm" (path,In_channel.with_open_bin path In_channel.input_all)]
+    else []
+  in
+  let all = stubs :: support :: host @ units in
+  let external_ = if wasi then "wasi_snapshot_preview1" else "js" in
   let marked = Hashtbl.create 64 and aliases = Hashtbl.create 32 in
   let required = Hashtbl.create 16 in
   let rec visit id =
@@ -397,7 +404,7 @@ let combine ~runtime keep inputs =
             | Global_set g -> not (Hashtbl.mem assignments g)
             | _ -> true) (Hashtbl.find dependencies id) in
         ignore (references (fun n -> visit n; n) body)
-      | Some (_, "js", _, _) -> ()
+      | Some (_, m, _, _) when m = external_ -> ()
       | Some (file,m,n,expected) ->
         let target = require file m n expected in
         Hashtbl.add aliases id target)
@@ -466,7 +473,7 @@ let combine ~runtime keep inputs =
     | None -> id
   in
   let imports = List.concat_map (fun u ->
-      List.filter (fun (m,_,id,_) -> m = "js" && live id) u.imports) all in
+      List.filter (fun (m,_,id,_) -> m = external_ && live id) u.imports) all in
   let globals = List.concat_map (fun u ->
       List.filter_map (fun (id,t,mut,init) ->
           if live id then Some (id,t,mut,references resolve init) else None) u.globals) all in
@@ -485,10 +492,13 @@ let combine ~runtime keep inputs =
                 List.map (fun (n,k,id) -> n,k,resolve id) roots in
   let groups = used_groups ~globals ~tags (List.rev pool.groups)
       (List.map (fun (m,n,_,d) -> m,n,d) imports) functions in
-  let code = encode_unit {groups;imports;globals;tags;functions;exports} in
+  let memory = imports <> [] && wasi || List.exists (fun f -> List.exists (function
+      | Op n -> List.mem_assoc n memory_ops || n = "memory.size" || n = "memory.grow"
+      | _ -> false) f.body) functions in
+  let code = encode_unit {groups;imports;globals;tags;functions;exports;memory} in
   code, List.sort compare (List.of_seq (Hashtbl.to_seq_keys required))
 
-let link ~runtime keep inputs =
+let link ~runtime ~wasi keep inputs =
   let units = List.map (fun (file,size,bytes) ->
       let info =
         if size = 0 then None
@@ -497,7 +507,7 @@ let link ~runtime keep inputs =
     (file,bytes),size <> 0,info) inputs
   in
   match units with
-  | [_,_,Some functions] when List.for_all (fun n ->
+  | [_,_,Some functions] when not wasi && List.for_all (fun n ->
       List.exists (fun f -> f.export = Some n) functions) keep ->
     link_closed keep functions, []
-  | _ -> combine ~runtime keep (List.map (fun (input,generated,_) -> input,generated) units)
+  | _ -> combine ~runtime ~wasi keep (List.map (fun (input,generated,_) -> input,generated) units)

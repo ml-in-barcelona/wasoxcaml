@@ -7,18 +7,23 @@ const [tmp, ...units] = process.argv.slice(2);
 const here = import.meta.dirname;
 const keep = [];
 let out;
-while (units[0] === '--export' || units[0] === '-o') {
-  if (units.shift() === '--export') keep.push(units.shift());
+let engine = 'node';
+while (['--export', '-o', '--host'].includes(units[0])) {
+  const option = units.shift();
+  if (option === '--export') keep.push(units.shift());
+  else if (option === '--host') engine = units.shift();
   else out = units.shift();
 }
-out ??= units.at(-1)?.endsWith('.js') ? units.pop() : units.at(-1)?.replace(/\.wasm$/, '.js');
-if (!units.length || !units.every(u => u.endsWith('.wasm')) || !/\.(wasm|js)$/.test(out)) {
-  throw new Error('usage: link.sh [--export SYMBOL] [-o OUTPUT.wasm] UNIT.wasm ... [OUTPUT.js]');
+const wasi = engine === 'wasmtime';
+if (!wasi) out ??= units.at(-1)?.endsWith('.js') ? units.pop() : units.at(-1)?.replace(/\.wasm$/, '.js');
+if (!units.length || !units.every(u => u.endsWith('.wasm')) || !/\.(wasm|js)$/.test(out)
+    || !['node', 'wasmtime'].includes(engine) || (wasi && !out.endsWith('.wasm'))) {
+  throw new Error('usage: link.sh [--host node|wasmtime] [--export SYMBOL] [-o OUTPUT.wasm] UNIT.wasm ... [OUTPUT.js]');
 }
 const assets = out.slice(0, -3) + '.assets';
 const target = out.endsWith('.wasm') ? out : `${assets}/code.wasm`;
 if (units.some(u => resolve(u) === resolve(target))) throw new Error(`output would overwrite input: ${target}`);
-const args = ['-link', `${here}/_build`, `${tmp}/runtime`];
+const args = ['-link', ...(wasi ? ['--wasi'] : []), `${here}/_build`, `${tmp}/runtime`];
 const inits = [];
 const sources = units.map(file => {
   const bytes = readFileSync(file);
@@ -65,7 +70,7 @@ function report(launcher = '') {
   }, null, 2) + '\n');
 }
 for (const i of host) {
-  if (i.module !== 'js' || !Object.hasOwn(binding, i.name)) {
+  if (wasi ? i.module !== 'wasi_snapshot_preview1' : i.module !== 'js' || !Object.hasOwn(binding, i.name)) {
     throw new Error(`unresolved host import ${i.module}.${i.name}`);
   }
 }
