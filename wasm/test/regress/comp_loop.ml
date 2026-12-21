@@ -117,6 +117,13 @@ let captured n k =
   done;
   List.map (fun f -> f 2) !closures
 
+let outer_value n =
+  let s = id "xy" in
+  for _ = 1 to n do
+    print_string (id s)
+  done;
+  print_newline ()
+
 let floats n =
   let x = ref 0. in
   for i = 1 to n do
@@ -180,4 +187,5 @@ let () =
   let result, visited = nested_exit 2100 in
   Printf.printf "%s after %d\n" result visited;
   List.iter (Printf.printf "%d ") (captured 3500 7);
-  Printf.printf "\n%d\n" (recursive 20 1500)
+  Printf.printf "\n%d\n" (recursive 20 1500);
+  outer_value 3

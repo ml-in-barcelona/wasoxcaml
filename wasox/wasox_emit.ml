@@ -307,7 +307,8 @@ let dummy_shape d e =
 type cont_target =
   | Label of
       { label : string;
-        params : (string * repr) option list
+        params : (string * repr) option list;
+        exclusive : bool
       }
   | Dispatch of
       { label : string;
@@ -322,6 +323,7 @@ type fenv =
   { vars : (string * repr) Variable.Map.t;
     conts : cont_target Continuation.Map.t;
     my_closure : Variable.t option;
+    loop : int;
     results : repr list;
     result_opts : repr option list
   }
@@ -334,12 +336,14 @@ type fstate =
     mutable accumulating : bool;
     mutable scratch : (repr * string) list;
     mutable once : Variable.t list;
+    mutable dying : (Variable.t * int) list;
+    mutable clear : string list;
     library_init : Symbol.t option
   }
 
 let state ?library_init ?self () =
   { locals = []; body = []; library_init; self;
-    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = [] }
+    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = []; dying = []; clear = [] }
 
 let bindings = List.rev_map (fun (n, r) -> n, value r)
 
@@ -473,6 +477,8 @@ let push_simple_raw st env s =
       match Variable.Map.find_opt v env.vars with
       | Some (name, r) ->
         emit st (Get name);
+        if List.mem (v, env.loop) st.dying && not (List.mem name st.clear)
+        then st.clear <- name :: st.clear;
         r
       | None -> (
         match env.my_closure with
@@ -1671,6 +1677,13 @@ let release_unused_continuation (f : W.func) =
   | _ -> f
 
 let rec expr st env e =
+  (match Expr.descr e with
+   | Apply_cont ac
+     when (match Continuation.Map.find_opt (Apply_cont.continuation ac) env.conts with
+           | Some (Return_cont | Exn_cont) -> true
+           | _ -> false) -> ()
+   | _ -> List.iter (fun n -> emit st Null; emit st (Set n)) st.clear);
+  st.clear <- [];
   match Expr.descr e with
   | Let l -> let_expr st env l
   | Let_cont lc -> let_cont st env lc
@@ -1711,7 +1724,9 @@ and let_expr st env l =
             | Some r ->
               let name, env = bind_var st env (Bound_var.var v) r in
               emit st (Set name);
-              if used One (Bound_var.var v) then st.once <- Bound_var.var v :: st.once;
+              if used One (Bound_var.var v) then (
+                st.once <- Bound_var.var v :: st.once;
+                if r = Ref then st.dying <- (Bound_var.var v, env.loop) :: st.dying);
               env)
           | Singleton _, Rec_info _ -> env
           | Set_of_closures vars, Set_of_closures (soc, _) ->
@@ -1996,6 +2011,7 @@ and emit_code code_id code =
                  exn_continuation
                  Exn_cont;
           my_closure = Some my_closure;
+          loop = 0;
           results = sg.results;
           result_opts = List.map (function Some Int when boxed -> Some Ref | r -> r) result_opts
         }
@@ -2051,7 +2067,7 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
   | Non_recursive { handler; _ } ->
     Non_recursive_let_cont_handler.pattern_match handler ~f:(fun k ~body ->
         let h = Non_recursive_let_cont_handler.handler handler in
-        Continuation_handler.pattern_match h ~f:(fun params ~handler:hbody ->
+        Continuation_handler.pattern_match' h ~f:(fun params ~num_occurrences_of_params ~handler:hbody ->
             if Option.is_some st.self then
               Option.iter (fun x -> st.addends <- Continuation.Map.add k x st.addends)
                 (additive_return env params hbody);
@@ -2062,10 +2078,16 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
                 (dummy_shape d hbody)
             | _ -> ());
             let ps, henv = bind_params st env params in
+            Variable.Map.iter
+              (fun v (o : Num_occurrences.By_name_mode.t) ->
+                match Variable.Map.find_opt v henv.vars, o with
+                | Some (_, Ref), { normal = One; _ } -> st.dying <- (v, env.loop) :: st.dying
+                | _ -> ())
+              num_occurrences_of_params;
             let label = fresh_label "k" in
             let env' =
               { env with
-                conts = Continuation.Map.add k (Label { label; params = ps }) env.conts
+                conts = Continuation.Map.add k (Label { label; params = ps; exclusive = true }) env.conts
               }
             in
             emit st (Block label);
@@ -2084,12 +2106,13 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
               let loop = fresh_label "loop" in
               let env_body =
                 { env with
-                  conts = Continuation.Map.add k (Label { label = entry; params = ps }) env.conts
+                  conts = Continuation.Map.add k (Label { label = entry; params = ps; exclusive = true }) env.conts
                 }
               in
               let henv =
                 { henv with
-                  conts = Continuation.Map.add k (Label { label = loop; params = ps }) henv.conts
+                  loop = (incr fresh_counter; !fresh_counter);
+                  conts = Continuation.Map.add k (Label { label = loop; params = ps; exclusive = false }) henv.conts
                 }
               in
               emit st (Block entry);
@@ -2112,8 +2135,10 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
                     k, index, inv_ps @ ps, henv, handler))
               handlers
           in
+          let loop_id = incr fresh_counter; !fresh_counter in
           let with_conts label env =
             { env with
+              loop = (if label = loop then loop_id else env.loop);
               conts =
                 List.fold_left
                   (fun conts (k, index, params, _, _) ->
@@ -2345,7 +2370,22 @@ and apply st env a =
   | cont ->
     emit st call_instr;
     let exn = if ocaml then Some (fresh_local st "e" Ref) else None in
-    let temps = List.map (fun r -> fresh_local st "r" r, r) result_reprs in
+    let exclusive =
+      match cont, uniform_result with
+      | _, Some r when r <> Ref -> None
+      | Return k, _ -> (
+        match Continuation.Map.find_opt k env.conts with
+        | Some (Label { exclusive = true; params; _ }) ->
+          let ps = List.filter_map Fun.id params in
+          if List.map snd ps = result_reprs then Some ps else None
+        | _ -> None)
+      | _ -> None
+    in
+    let temps =
+      match exclusive with
+      | Some ps -> ps
+      | None -> List.map (fun r -> fresh_local st "r" r, r) result_reprs
+    in
     let values = List.rev_map fst temps in
     (match exn with
      | None -> List.iter (fun n -> emit st (Set n)) values
@@ -2376,10 +2416,11 @@ and apply st env a =
         List.iter2 push_temp temps env.results;
         emit st Null;
         op st "return"
-      | Some (Label { label; params }) ->
-        let params = List.filter_map Fun.id params in
-        List.iter2 (fun t (_, r) -> push_temp t r) temps params;
-        List.iter (fun (n, _) -> emit st (Set n)) (List.rev params);
+      | Some (Label { label; params; _ }) ->
+        if exclusive = None then (
+          let params = List.filter_map Fun.id params in
+          List.iter2 (fun t (_, r) -> push_temp t r) temps params;
+          List.iter (fun (n, _) -> emit st (Set n)) (List.rev params));
         emit st (Br label)
       | Some (Dispatch { label; params; which; index }) ->
         let params = List.filter_map Fun.id params in
@@ -2607,6 +2648,7 @@ let unit ?binary ?(library = false) ~output ~layouts ~code ~reachable flambda_un
         |> Continuation.Map.add (Flambda_unit.return_continuation flambda_unit) Return_cont
         |> Continuation.Map.add (Flambda_unit.exn_continuation flambda_unit) Exn_cont;
       my_closure = None;
+      loop = 0;
       results = [Ref];
       result_opts = [Some Ref]
     }
