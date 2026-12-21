@@ -22,8 +22,8 @@
 | `float#`, `int64#` | boxed | `f64`, `i64` |
 | Mixed record | one slot per field, boxed | one flat struct per shape |
 | `float#` array | boxed elements | `(array f64)` |
-| Mixed records, 1M records | 19.4 s | **1.0 s** (18.7x) |
-| `int64_u` array, 1M elements | 12.4 s | **0.5 s** (24.9x) |
+| Mixed records, 1M records | 34.2 s | **1.5 s** (22.9x) |
+| `int64_u` array, 1M elements | 23.0 s | **0.66 s** (34.7x) |
 
 It is a prototype, and also an argument: OxCaml's layouts can survive the trip to the browser.
 
@@ -36,7 +36,7 @@ OxCaml gives OCaml unboxed types, mixed records and `local_` so that hot code st
 - `local_` is ignored;
 - SIMD is not supported.
 
-A program written for OxCaml's layouts therefore runs on the web as if it had none. On a mixed-record benchmark, `-target wasm_of_ocaml` was 16 to 28 times slower than native.
+A program written for OxCaml's layouts therefore runs on the web as if it had none. On a mixed-record benchmark, `-target wasm_of_ocaml` was 18 to 30 times slower than native.
 
 Wasm-GC has structs with typed fields and arrays of `f64` and `i64`, so OxCaml's layouts map onto it almost one to one. Wasoxcaml emits them directly instead of going through a uniform representation.
 
@@ -62,22 +62,22 @@ Two other reasons:
 
 ## Benchmarks
 
-These are the first milestone's numbers, from 2026-12-17, on micro-benchmarks. Each test was compiled from the same source four ways: native OxCaml `5.4.0-ox19`, Wasoxcaml, and `-target wasm_of_ocaml` with and without `-link-jsir`, all at `-O3`. Every build printed the same output as native. Times are hyperfine means of 7 runs on Node 26.12, on a busy shared machine:
+These numbers are from 2026-12-21, at `edcb344a72`, on micro-benchmarks. Each test was compiled from the same source four ways: native OxCaml `5.4.0-ox19`, Wasoxcaml, and `-target wasm_of_ocaml` with and without `-link-jsir`, all at `-O3`. Wasoxcaml was linked twice: by default, and with `WASM_OPT=1` (Binaryen 132). Every build printed the same output as native. Times are hyperfine means of 5 runs on Node 26.12, on a busy shared machine, so compare ratios rather than absolute times:
 
-| Test | Native | Wasoxcaml | `wasm_of_ocaml` | `-link-jsir` | Speedup |
-|---|---|---|---|---|---|
-| `fib 30` (mostly startup) | 3.5 ms | 21.6 ms | 49.3 ms | 32.7 ms | 1.5x |
-| `float#` loop, 10⁸ steps | 160 ms | 321 ms | 637 ms | 1240 ms | 2.0x |
-| Mixed record, 1,000 records | 400 ms | 763 ms | 6294 ms | 6221 ms | 8.2x |
-| Mixed record, 1M records | 767 ms | 1041 ms | 19421 ms | 19982 ms | 18.7x |
-| `float#` array, 1,000 elements | 109 ms | 655 ms | 1696 ms | 1840 ms | 2.6x |
-| `float#` array, 1M elements | 110 ms | 676 ms | 1589 ms | 1622 ms | 2.4x |
-| `int64_u` array, 1,000 elements | 208 ms | 491 ms | 1598 ms | 1566 ms | 3.2x |
-| `int64_u` array, 1M elements | 209 ms | 497 ms | 12370 ms | 12931 ms | 24.9x |
+| Test | Native | Wasoxcaml | `WASM_OPT=1` | `wasm_of_ocaml` | `-link-jsir` | Speedup |
+|---|---|---|---|---|---|---|
+| `fib 30` (mostly startup) | 7 ms | 37 ms | 40 ms | 78 ms | 52 ms | 1.4x / 1.3x |
+| `float#` loop, 10⁸ steps | 228 ms | 438 ms | 418 ms | 1420 ms | 1877 ms | 3.2x / 3.4x |
+| Mixed record, 1,000 records | 633 ms | 3232 ms | 968 ms | 11438 ms | 11284 ms | 3.5x / 11.7x |
+| Mixed record, 1M records | 1123 ms | 3404 ms | 1493 ms | 34160 ms | 35271 ms | 10.0x / 22.9x |
+| `float#` array, 1,000 elements | 184 ms | 1070 ms | 815 ms | 2165 ms | 2265 ms | 2.0x / 2.7x |
+| `float#` array, 1M elements | 184 ms | 1003 ms | 813 ms | 2111 ms | 2162 ms | 2.1x / 2.6x |
+| `int64_u` array, 1,000 elements | 264 ms | 1077 ms | 683 ms | 2874 ms | 2964 ms | 2.7x / 4.2x |
+| `int64_u` array, 1M elements | 273 ms | 1173 ms | 664 ms | 23308 ms | 23043 ms | 19.6x / 34.7x |
 
-The speedup is against the faster of the two `wasm_of_ocaml` builds.
+The speedup is against the faster of the two `wasm_of_ocaml` builds, for the default link and for `WASM_OPT=1`. The table at the top uses `WASM_OPT=1`.
 
-Each loop runs once inside `main`, so V8 keeps it in its baseline compiler. With TurboFan forced (`--no-liftoff --wasm-inlining-ignore-call-counts`), the mixed-record test at 1,000 records takes 334 ms, against 4466 ms for the faster `wasm_of_ocaml` build and 400 ms for native.
+Each loop runs once inside `main`, so V8 keeps it in its baseline compiler. On 2026-12-17, with TurboFan forced (`--no-liftoff --wasm-inlining-ignore-call-counts`), the mixed-record test at 1,000 records took 334 ms, against 4466 ms for the faster `wasm_of_ocaml` build and 400 ms for native.
 
 ## Quickstart
 
