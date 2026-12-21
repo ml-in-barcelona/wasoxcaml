@@ -37,6 +37,12 @@ elif [ "${1:-}" = --full ]; then
     bytes input:0 input:1 marshal output boundary domain digest units/copy:7 "$@"
 fi
 if [ "$#" = 0 ]; then set -- floatloop:1000 rtexn:3; fi
+wasmtime=$(command -v wasmtime || true)
+if [ -z "$wasmtime" ]; then echo "wasmtime is not on PATH: skipping the wasmtime column" >&2
+elif [ "$minimum" != 0 ]; then
+  if [ "$stdlib" = yes ]; then minimum=$((minimum + 28)); else minimum=$((minimum + 41)); fi
+fi
+skipped=0
 if [ "$competitor" = yes ]; then
   out=$(cd "$out" && pwd)
   "$here/../wasox.exe" -assemble "$here/stubs.wat" > "$out/stubs.wasm"
@@ -357,6 +363,18 @@ for t in "${tests[@]}"; do
     || { cat "$d/wasm.log"; exit 1; }
   (cd "$d" && WASOX_REPORT=link.json "$here/../runtime/link.sh" "${wasms[@]}" "rt/$name.js") > "$d/rt.log" 2>&1 \
     || { cat "$d/rt.log"; exit 1; }
+  if [ -n "$wasmtime" ]; then
+    if (cd "$d" && "$here/../runtime/link.sh" --host wasmtime -o "wasmtime/$name.wasm" "${wasms[@]}") \
+        > "$d/wasmtime.log" 2>&1; then
+      builds+=" wasmtime"
+    elif missing=$(grep -o 'requires js\.[A-Za-z0-9_]* .*: unresolved import' "$d/wasmtime.log"); then
+      missing=${missing#requires }
+      echo "$name:$arg wasmtime: skipped, the adapter lacks ${missing%% *}"
+      skipped=$((skipped + 1))
+    else
+      cat "$d/wasmtime.log"; exit 1
+    fi
+  fi
   if [ -n "${WASOX_REFERENCE:-}" ]; then
     (cd "$d" && for u in $units; do "$WASOX_REFERENCE/wasoxc" $opaque "$u.ml" "old/$u.wasm" || exit; done &&
       "$WASOX_REFERENCE/runtime/link.sh" "${wasms[@]/#wasox/old}" "reference/$name.js") > "$d/ref.log" 2>&1 \
@@ -407,8 +425,13 @@ JS
     capture native ./native.exe
   )
   for m in $builds; do
-    if [ "$m" = wasox ]; then cmd=("$here/../run.mjs" "${wasms[@]}"); else cmd=("$m/$name.js"); fi
-    (cd "$d" && capture "$m" "$NODE" "${cmd[@]}")
+    case "$m" in
+      wasox) cmd=("$NODE" "$here/../run.mjs" "${wasms[@]}") ;;
+      wasmtime) cmd=("$wasmtime" run -W max-wasm-stack=1073741824 --dir . --env "WASOX_ARG=$arg"
+                     "wasmtime/$name.wasm") ;;
+      *) cmd=("$NODE" "$m/$name.js") ;;
+    esac
+    (cd "$d" && capture "$m" "${cmd[@]}")
     for stream in stdout stderr status order; do
       if [ "$stream" = order ] && ! { [ -s "$d/native.stdout" ] && [ -s "$d/native.stderr" ]; }; then continue; fi
       cmp "$d/native.$stream" "$d/$m.$stream"
@@ -419,3 +442,4 @@ JS
 done
 if (( count < minimum )); then echo "missing comparisons: $count of $minimum" >&2; exit 1; fi
 echo "$count comparisons passed"
+if [ "$skipped" != 0 ]; then echo "$skipped wasmtime links skipped"; fi
