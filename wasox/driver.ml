@@ -36,6 +36,7 @@ let () =
   Clflags.set_target Native; Clflags.no_std_include := true;
   Clflags.Opt_flag_handler.set Oxcaml_flags.opt_flag_handler;
   Clflags.set_o3 ();
+  Oxcaml_flags.Flambda2.function_result_types := Set All_functions;
   let rec parse = function
     | "-link" :: runtime :: report :: args ->
       let rec read inputs = function

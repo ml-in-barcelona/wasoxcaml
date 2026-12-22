@@ -27,13 +27,13 @@ if [ "${1:-}" = --stdlib ]; then
   fi
 elif [ "${1:-}" = --full ]; then
   shift
-  minimum=68
-  if [ "$competitor" = yes ]; then minimum=120; fi
-  if [ -n "${WASOX_REFERENCE:-}" ]; then minimum=$((minimum + 45)); fi
+  minimum=72
+  if [ "$competitor" = yes ]; then minimum=128; fi
+  if [ -n "${WASOX_REFERENCE:-}" ]; then minimum=$((minimum + 47)); fi
   set -- arrlen:8 clos:7 exc:7 f32array:7 farray:1048576 fib floatloop:1000 i32array:7 \
     i64array:1048576 i8array:7 lastarg:3 local:17 mixed:1000 mixedall:7 mixedimm:6 obj:5 \
     objarr:5 objcb:0 objcb:1 objfield:5 objmixed:5 ornull:7 recstatic:7 rtexn:0 rtexn:3 \
-    rtexn:4 strings:6 tags:7 units/basic:5 units/xbench:1000 units/xclos:7 mixed:0 \
+    rtexn:4 strings:6 tags:7 units/basic:5 units/xbench:1000 units/xclos:7 units/xswap:7 mixed:0 \
     bytes input:0 input:1 marshal output boundary domain digest units/copy:7 "$@"
 fi
 if [ "$#" = 0 ]; then set -- floatloop:1000 rtexn:3; fi
