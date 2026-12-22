@@ -189,6 +189,25 @@ export const binding = {
     return [x === whole ? 0 * Math.sign(x) : x - whole, whole];
   },
   fmod: (a, b) => a % b,
+  parse: (bytes, width) => {
+    const invalid = [0n, 1];
+    const limit = 1n << BigInt(width - 1);
+    const match = /^([+-]?)(0[xobu])?([0-9a-f][0-9a-f_]*)$/i.exec(new TextDecoder().decode(bytes));
+    if (!match) return invalid;
+    const [, sign, prefix, digits] = match;
+    const base = { '0x': 16, '0o': 8, '0b': 2, '0u': 10 }[prefix?.toLowerCase()] ?? 10;
+    let n = 0n;
+    for (const c of digits) {
+      if (c === '_') continue;
+      const d = parseInt(c, 16);
+      if (d >= base) return invalid;
+      n = n * BigInt(base) + BigInt(d);
+      if (n >= 2n * limit) return invalid;
+    }
+    if (sign === '-') n = -n;
+    if (!prefix && (n < -limit || n >= limit)) return invalid;
+    return [BigInt.asIntN(width, n), 0];
+  },
   parseFloat: bytes => {
     const text = new TextDecoder().decode(bytes).replaceAll('_', '');
     const hex = /^([+-]?)0x([0-9a-f]*)(?:\.([0-9a-f]*))?(?:p([+-]?\d+))?$/i.exec(text);
@@ -212,6 +231,22 @@ export const binding = {
     if (/^\s*[+-]?inf(inity)?$/i.test(text)) return [text.includes('-') ? -Infinity : Infinity, 0];
     if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return [0, 1];
     return [Number(text), 0];
+  },
+  format: (bytes, n, width) => {
+    const match = /^%([-+ #0]*)(\d*)(?:\.(\d*))?[lnL]?([diuoxX])$/.exec(new TextDecoder().decode(bytes));
+    if (!match) return null;
+    const [, flags, size, precision, kind] = match;
+    const signed = kind === 'd' || kind === 'i';
+    if (!signed) n = BigInt.asUintN(width, n);
+    const radix = kind === 'o' ? 8 : kind.toLowerCase() === 'x' ? 16 : 10;
+    let digits = (n < 0n ? -n : n).toString(radix).padStart(Number(precision), '0');
+    if (kind === 'X') digits = digits.toUpperCase();
+    let prefix = n < 0n ? '-' : signed && flags.includes('+') ? '+' : signed && flags.includes(' ') ? ' ' : '';
+    if (flags.includes('#') && n && radix !== 10) prefix = radix === 8 ? '0' : '0' + kind;
+    const left = flags.includes('-');
+    if (!left && flags.includes('0') && precision === undefined) digits = digits.padStart(size - prefix.length, '0');
+    const text = prefix + digits;
+    return new TextEncoder().encode(left ? text.padEnd(size) : text.padStart(size));
   },
   formatFloat: (fmt, bits) => {
     const [, flags, width, places, code] = /^%([-+ #0]*)(\d*)(?:\.(\d*))?([efgEFG])$/.exec(new TextDecoder().decode(fmt));

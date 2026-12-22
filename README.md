@@ -107,8 +107,6 @@ For multiple units, list the `.wasm` files in dependency order before `out/file.
 
 The default build and link work without [Binaryen]. Set `WASM_OPT=1` on `wasox/runtime/link.sh` to run `wasm-opt` on the final module. This can speed up loops that call functions across units. `WASM_OPT=0` keeps the default behavior.
 
-To run on Wasmtime instead of Node, link with `wasox/runtime/link.sh --host wasmtime -o out/sum.wasm _wasox/sum.wasm` and run `wasmtime run -W gc=y,exceptions=y,tail-call=y --dir . out/sum.wasm`. A program that still needs a JavaScript import, such as effects, fails to link with `requires js.NAME`; with `WASMTIME` set or `wasmtime` on `PATH`, `wasox/test/check.sh` runs each program on Wasmtime too and reports those as `not linked, needs js.NAME`.
-
 ### Tests
 
 Compare all 21 samples in `wasm/test/*.ml` and 37 regression programs in `wasm/test/regress/` against native OxCaml. Each directory of source files counts as one program. The harness compiles the original sources without a test prelude or C stubs and compares stdout, stderr and exit status. The second command runs a subset in headless Chromium:
