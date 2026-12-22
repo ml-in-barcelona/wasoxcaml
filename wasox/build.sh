@@ -12,6 +12,7 @@ mkdir -p runtime/_build
 ./wasox.exe -runtime > runtime/_build/runtime.wat
 ./wasox.exe -assemble runtime/_build/runtime.wat > runtime/_build/runtime.wasm
 ./wasox.exe -assemble runtime/stubs.wat > runtime/_build/stubs.wasm
+./wasox.exe -assemble runtime/wasi.wat > runtime/_build/wasi.wasm
 lib=$(mktemp -d "$here/runtime/_build/stdlib.XXXXXXXX")
 trap 'rm -rf "$lib"' EXIT
 src=$OX/lib/ocaml

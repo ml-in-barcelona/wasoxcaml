@@ -37,22 +37,25 @@ let () =
   Clflags.Opt_flag_handler.set Oxcaml_flags.opt_flag_handler;
   Clflags.set_o3 ();
   Oxcaml_flags.Flambda2.function_result_types := Set All_functions;
+  let link ~wasi runtime report args =
+    let rec read inputs = function
+      | "--" :: keep -> Wasox_link.link ~runtime ~wasi keep (List.rev inputs)
+      | file :: size :: len :: rest ->
+        let bytes = really_input_string stdin (int_of_string len) in
+        read ((file,int_of_string size,bytes) :: inputs) rest
+      | _ -> invalid_arg "invalid link inputs"
+    in
+    (try
+       let bytes,names = read [] args in
+       Out_channel.with_open_bin report (fun oc ->
+           List.iter (fun name -> Printf.fprintf oc "%s\n" name) names);
+       print_string bytes
+     with Invalid_argument message | Sys_error message -> prerr_endline message; exit 2);
+    exit 0
+  in
   let rec parse = function
-    | "-link" :: runtime :: report :: args ->
-      let rec read inputs = function
-        | "--" :: keep -> Wasox_link.link ~runtime keep (List.rev inputs)
-        | file :: size :: len :: rest ->
-          let bytes = really_input_string stdin (int_of_string len) in
-          read ((file,int_of_string size,bytes) :: inputs) rest
-        | _ -> invalid_arg "invalid link inputs"
-      in
-      (try
-         let bytes,names = read [] args in
-         Out_channel.with_open_bin report (fun oc ->
-             List.iter (fun name -> Printf.fprintf oc "%s\n" name) names);
-         print_string bytes
-       with Invalid_argument message | Sys_error message -> prerr_endline message; exit 2);
-      exit 0
+    | "-link" :: "--wasi" :: runtime :: report :: args -> link ~wasi:true runtime report args
+    | "-link" :: runtime :: report :: args -> link ~wasi:false runtime report args
     | "-o" :: path :: args -> binary := Some path; parse args
     | ["-assemble"; path] ->
       let text = In_channel.with_open_bin path In_channel.input_all in

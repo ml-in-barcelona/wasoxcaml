@@ -213,7 +213,13 @@ let opcodes =
     "f32.mul", 0x94; "f32.div", 0x95; "f64.abs", 0x99; "f64.neg", 0x9a; "f64.sqrt", 0x9f;
     "f32.convert_i32_s", 0xb2; "f32.convert_i64_s", 0xb4; "f32.demote_f64", 0xb6;
     "f64.convert_i32_s", 0xb7; "f64.promote_f32", 0xbb; "i32.reinterpret_f32", 0xbc;
-    "f32.reinterpret_i32", 0xbe; "i32.extend8_s", 0xc0; "i32.extend16_s", 0xc1 ]
+    "f32.reinterpret_i32", 0xbe; "i32.extend8_s", 0xc0; "i32.extend16_s", 0xc1;
+    "f64.ceil", 0x9b; "f64.floor", 0x9c; "f64.trunc", 0x9d; "f64.nearest", 0x9e;
+    "i64.clz", 0x79; "i64.ctz", 0x7a; "i32.clz", 0x67 ]
+
+let memory_ops =
+  [ "i32.load", 0x28; "i64.load", 0x29; "i32.load8_u", 0x2d;
+    "i32.store", 0x36; "i64.store", 0x37; "i32.store8", 0x3a ]
 
 let saturating =
   ["i32.trunc_sat_f32_s", 0; "i32.trunc_sat_f64_s", 2;
@@ -238,10 +244,16 @@ let instructions ~types ~funcs ~globals ~tags ~locals b body =
       | Op "i31.get_s" -> gc 0x1d
       | Op "i31.get_u" -> gc 0x1e
       | Op "array.len" -> gc 0x0f
+      | Op "any.convert_extern" -> gc 0x1a
+      | Op "extern.convert_any" -> gc 0x1b
+      | Op "memory.size" -> indexed 0x3f 0
+      | Op "memory.grow" -> indexed 0x40 0
       | Op name ->
-        (match List.assoc_opt name opcodes, List.assoc_opt name saturating with
-         | Some code, _ -> byte b code
-         | _, Some code -> indexed 0xfc code
+        (match List.assoc_opt name opcodes, List.assoc_opt name saturating,
+               List.assoc_opt name memory_ops with
+         | Some code, _, _ -> byte b code
+         | _, Some code, _ -> indexed 0xfc code
+         | _, _, Some code -> byte b code; byte b 0; byte b 0
          | _ -> invalid_arg ("unsupported Wasm operation " ^ name))
       | I32_const n -> byte b 0x41; signed b (Int64.of_int n)
       | I64_const n -> byte b 0x42; signed b n
@@ -297,13 +309,16 @@ type kind = Fn | Var | Exn
 
 let kind = function Function _ -> Fn | Global _ -> Var | Tag _ -> Exn
 
+type memory = No_memory | Own_memory | Imported_memory of string * string
+
 type unit_ =
   { groups : (string * shape) list list;
     imports : (string * string * string * import) list;
     globals : (string * value * bool * instr list) list;
     tags : (string * value list) list;
     functions : func list;
-    exports : (string * kind * string) list
+    exports : (string * kind * string) list;
+    memory : memory
   }
 
 let reachable ?(external_call = ignore) ~roots functions =
@@ -353,7 +368,7 @@ let used_groups ?(globals = []) ?(tags = []) groups imports functions =
             | Sub (_, parent, fields) -> Option.iter use parent; List.iter ty fields) group;
         group :: acc)) groups []
 
-let encode_unit {groups; imports; globals; tags; functions; exports} =
+let encode_unit {groups; imports; globals; tags; functions; exports; memory} =
   let b = Buffer.create 512 in
   Buffer.add_string b "\000asm\001\000\000\000";
   let section id put items =
@@ -386,7 +401,9 @@ let encode_unit {groups; imports; globals; tags; functions; exports} =
     in
     fun b -> string b m; string b n; write b
   in
-  let imports = List.map import imports in
+  let imports = List.map import imports @ match memory with
+    | Imported_memory (m, n) -> [fun b -> string b m; string b n; byte b 2; byte b 0; uint b 0]
+    | No_memory | Own_memory -> [] in
   let sigs = List.map (fun f -> signature (List.map snd f.params) f.results) functions in
   let tag_sigs = List.map (fun (_, ps) -> signature ps []) tags in
   let extra = List.map (fun desc -> ["", desc]) (List.drop (List.length named) !signatures) in
@@ -395,13 +412,18 @@ let encode_unit {groups; imports; globals; tags; functions; exports} =
       | group -> byte b 0x4e; vec (shape types) b group) (groups @ extra);
   section 2 (fun b write -> write b) imports;
   section 3 uint sigs;
+  if memory = Own_memory then section 5 (fun b () -> byte b 0; uint b 1) [()];
   section 13 tag tag_sigs;
   let expr = instructions ~types ~funcs ~globals:global_ids ~tags:tag_ids in
   section 6 (fun b (_, t, mut, init) ->
       value types b t; byte b (Bool.to_int mut); expr ~locals:(index []) b init) globals;
-  section 7 (fun b (n, k, sym) ->
-      let code, lookup = match k with Fn -> 0, funcs | Var -> 3, global_ids | Exn -> 4, tag_ids in
-      string b n; byte b code; uint b (lookup sym)) exports;
+  let export (n, k, sym) b =
+    let code, lookup = match k with Fn -> 0, funcs | Var -> 3, global_ids | Exn -> 4, tag_ids in
+    string b n; byte b code; uint b (lookup sym)
+  in
+  section 7 (fun b write -> write b)
+    ((if memory <> No_memory then [fun b -> string b "memory"; byte b 2; uint b 0] else [])
+     @ List.map export exports);
   let declared = List.concat_map (fun f ->
       List.filter_map (function Ref_func n -> Some (funcs n) | _ -> None) f.body) functions
       |> List.sort_uniq compare in
@@ -422,4 +444,5 @@ let encode ?(groups = []) ?(imports = []) ?(globals = []) ?(tags = []) functions
   in
   encode_unit { groups; imports = List.map (fun (m,n,d) -> m,n,"$" ^ n,d) imports;
                 globals = List.map (fun (n,_,t,m,i) -> n,t,m,i) globals;
-                tags = List.map (fun (n,_,ts) -> n,ts) tags; functions; exports }
+                tags = List.map (fun (n,_,ts) -> n,ts) tags; functions; exports;
+                memory = No_memory }

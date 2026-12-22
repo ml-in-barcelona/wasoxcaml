@@ -126,7 +126,8 @@ let read pool ~prefix bytes =
   let export () =
     let n = string () in
     match byte () with
-    | 0 -> n,Fn,symbol "f" | 3 -> n,Var,symbol "g" | 4 -> n,Exn,symbol "t"
+    | 0 -> Some (n,Fn,symbol "f") | 3 -> Some (n,Var,symbol "g") | 4 -> Some (n,Exn,symbol "t")
+    | 2 -> expect 0; None
     | _ -> bad "export kind"
   in
   let op table code = match List.find_opt (fun (_,c) -> c = code) table with
@@ -144,6 +145,7 @@ let read pool ~prefix bytes =
     | 17 -> let n = idx () in if idx () <> n then bad "array.copy"; Copy n
     | 20 -> Test (heap ()) | 22 -> Cast (heap ())
     | 25 -> expect 0; let l = num () in let a = heap () in Cast_fail (l,a,heap ())
+    | 26 -> Op "any.convert_extern" | 27 -> Op "extern.convert_any"
     | 28 -> Op "ref.i31" | 29 -> Op "i31.get_s" | 30 -> Op "i31.get_u"
     | _ -> bad "GC instruction"
   in
@@ -170,7 +172,12 @@ let read pool ~prefix bytes =
     | 0xd5 -> Br_on_null (uint ())
     | 0xfb -> gc () | 0xfc -> op saturating (uint ())
     | 0xfd -> expect 12; let a = i64 () in Vector (a, i64 ())
-    | code -> op opcodes code
+    | 0x3f -> expect 0; Op "memory.size"
+    | 0x40 -> expect 0; Op "memory.grow"
+    | code ->
+      match List.find_opt (fun (_,c) -> c = code) memory_ops with
+      | Some (name,_) -> ignore (uint ()); if uint () <> 0 then bad "memory offset"; Op name
+      | None -> op opcodes code
   in
   let rec expr depth acc =
     match instruction (byte ()) with
@@ -203,7 +210,8 @@ let read pool ~prefix bytes =
     if !pos <> stop then bad "function size";
     func ~locals (next "f" f) params rs body
   in
-  let unit_ = ref {groups=[]; imports=[]; globals=[]; tags=[]; functions=[]; exports=[]} in
+  let unit_ = ref {groups=[]; imports=[]; globals=[]; tags=[]; functions=[]; exports=[];
+                   memory=No_memory} in
   if String.sub bytes (take 8) 8 <> "\000asm\001\000\000\000" then bad "header";
   while !pos < String.length bytes do
     let id = byte () in
@@ -215,7 +223,10 @@ let read pool ~prefix bytes =
      | 3 -> sigs := vec signature
      | 13 -> unit_ := {!unit_ with tags = vec (fun () -> next "t" t,tag ())}
      | 6 -> unit_ := {!unit_ with globals = vec global}
-     | 7 -> unit_ := {!unit_ with exports = vec export}
+     | 5 ->
+       if uint () <> 1 || byte () <> 0 then bad "memory";
+       ignore (uint ()); unit_ := {!unit_ with memory = Own_memory}
+     | 7 -> unit_ := {!unit_ with exports = List.filter_map Fun.id (vec export)}
      | 9 -> pos := stop
      | 10 -> unit_ := {!unit_ with functions = vec code}
      | _ -> bad (Printf.sprintf "unsupported section %d" id));
