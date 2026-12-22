@@ -2,19 +2,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define UNARY(name) \
-  __attribute__((export_name(#name))) double wasox_##name(double x) { return name(x); }
-#define BINARY(name) \
-  __attribute__((export_name(#name))) double wasox_##name(double x, double y) { return name(x, y); }
+static double nan_sign(double r, double sign) { return isnan(r) ? copysign(r, sign) : r; }
 
-UNARY(sin) UNARY(cos) UNARY(tan) UNARY(asin) UNARY(acos) UNARY(atan)
-UNARY(sinh) UNARY(cosh) UNARY(tanh) UNARY(asinh) UNARY(acosh) UNARY(atanh)
-UNARY(exp) UNARY(exp2) UNARY(expm1) UNARY(log) UNARY(log2) UNARY(log10) UNARY(log1p)
-UNARY(cbrt) UNARY(erf) UNARY(erfc)
-BINARY(atan2) BINARY(pow) BINARY(hypot)
+#define UNARY(name, domain) \
+  __attribute__((export_name(#name))) double wasox_##name(double x) { \
+    return nan_sign(name(x), isnan(x) ? x : domain); }
+
+UNARY(sin, -1) UNARY(cos, -1) UNARY(tan, -1) UNARY(asin, 1) UNARY(acos, 1) UNARY(atan, -1)
+UNARY(sinh, -1) UNARY(cosh, -1) UNARY(tanh, -1) UNARY(asinh, -1) UNARY(acosh, -1) UNARY(atanh, -1)
+UNARY(exp, -1) UNARY(exp2, -1) UNARY(expm1, -1) UNARY(log, -1) UNARY(log2, -1) UNARY(log10, 1)
+UNARY(log1p, -1) UNARY(cbrt, -1) UNARY(erf, -1) UNARY(erfc, -1)
+
+__attribute__((export_name("atan2"))) double wasox_atan2(double y, double x) {
+  return nan_sign(atan2(y, x), isnan(x) ? x : isnan(y) ? y : -1);
+}
+
+__attribute__((export_name("hypot"))) double wasox_hypot(double x, double y) {
+  return nan_sign(hypot(x, y), isnan(x) ? x : isnan(y) ? y : -1);
+}
+
+__attribute__((export_name("pow"))) double wasox_pow(double x, double y) { return pow(x, y); }
 
 __attribute__((export_name("fma"))) double wasox_fma(double x, double y, double z) {
-  return fma(x, y, z);
+  return nan_sign(fma(x, y, z), isnan(y) ? y : isnan(x) ? x : isnan(z) ? z : -1);
 }
 
 __attribute__((export_name("format_float")))
