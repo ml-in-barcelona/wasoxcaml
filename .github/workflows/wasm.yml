@@ -9,6 +9,52 @@ permissions:
   contents: read
 
 jobs:
+  wasox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Install OxCaml 5.4.0-ox19
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y opam
+          opam init --bare --disable-sandboxing --no-setup -y
+          opam switch create wasox -y --repos=ox=git+https://github.com/oxcaml/opam-repository.git,default \
+            --packages=oxcaml-compiler.5.4.0-ox19
+          prefix=$(opam var --switch=wasox prefix)
+          echo "OX=$prefix" >> "$GITHUB_ENV"
+      - name: Install Binaryen and Wasmtime
+        run: |
+          npm install --global binaryen@132.0.0
+          cd "$RUNNER_TEMP"
+          archive=wasmtime-v51.0.2-x86_64-linux
+          curl -fsSLO "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/$archive.tar.xz"
+          echo "e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  $archive.tar.xz" | sha256sum -c -
+          tar -xf "$archive.tar.xz" "$archive/wasmtime"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Compare Node and Wasmtime with native OxCaml
+        env:
+          OUT: ${{ runner.temp }}/wasox-check
+        run: |
+          command -v wasmtime
+          command -v wasm-merge
+          wasox/build.sh
+          wasox/test/check.sh --no-competitor --full
+          wasox/test/check.sh --stdlib
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasox-logs
+          path: |
+            ${{ runner.temp }}/wasox-check/**/*.log
+            ${{ runner.temp }}/wasox-check/**/*.stderr
+            ${{ runner.temp }}/wasox-check/**/*.stdout
+            ${{ runner.temp }}/wasox-check/**/*.status
+
   wasm:
     strategy:
       fail-fast: false
