@@ -21,12 +21,13 @@ type instr =
   | New of string | Field of string * int | Cast of string | Test of string
   | Array_fixed of string * int | Array_new of string | Array_get of string | Copy of string
   | Null | Throw of string | Br_on_null of int
-  | Ref_null of string | Tee of string | Call_ref of string
+  | Ref_null of string | Tee of string | Call_ref of string | Call_indirect of string
   | Block_result of string * value | Try of (string option * string) list
   | Br_if of string | Br_table of string list * string
   | Cast_fail of string * string * string
   | Set_field of string * int | Array_op of int * string
   | Float32 of int32 | Float64 of int64 | Vector of int64 * int64
+  | Memory of string * int
 
 type func =
   { name : string;
@@ -99,6 +100,7 @@ let wat = function
   | Ref_null t -> "ref.null " ^ t
   | Tee x -> "local.tee " ^ x
   | Call_ref n -> "call_ref " ^ n
+  | Call_indirect n -> "call_indirect (type " ^ n ^ ")"
   | Block_result (n, t) -> Printf.sprintf "block %s (result %s)" n (value_name t)
   | Try catches ->
     "try_table" ^ String.concat "" (List.map (function
@@ -114,6 +116,8 @@ let wat = function
   | Float32 n -> Printf.sprintf "f32.const %h" (Int32.float_of_bits n)
   | Float64 n -> Printf.sprintf "f64.const %h" (Int64.float_of_bits n)
   | Vector (a, b) -> Printf.sprintf "v128.const i64x2 %Ld %Ld" a b
+  | Memory (op, 0) -> op
+  | Memory (op, offset) -> Printf.sprintf "%s offset=%d" op offset
 
 let print_func b f =
   Printf.bprintf b "  (func %s" f.name;
@@ -187,37 +191,42 @@ let shape types b (_, desc) =
     struct_ fields
 
 let opcodes =
-  [ "unreachable", 0x00; "return", 0x0f; "drop", 0x1a;
-    "i32.eqz", 0x45; "i32.eq", 0x46; "i64.eq", 0x51; "i64.ne", 0x52;
-    "i64.lt_s", 0x53; "i64.lt_u", 0x54; "i64.gt_s", 0x55; "i64.gt_u", 0x56;
-    "i64.le_s", 0x57; "i64.le_u", 0x58; "i64.ge_s", 0x59; "i64.ge_u", 0x5a;
-    "i32.add", 0x6a; "i64.add", 0x7c; "i64.sub", 0x7d; "i64.mul", 0x7e;
-    "i64.div_s", 0x7f; "i64.div_u", 0x80; "i64.rem_s", 0x81; "i64.rem_u", 0x82;
-    "i64.and", 0x83; "i64.or", 0x84; "i64.xor", 0x85;
-    "i64.shl", 0x86; "i64.shr_s", 0x87; "i64.shr_u", 0x88;
-    "f64.add", 0xa0; "f64.sub", 0xa1; "f64.mul", 0xa2; "f64.div", 0xa3;
-    "i32.wrap_i64", 0xa7; "i64.extend_i32_s", 0xac; "i64.extend_i32_u", 0xad;
-    "f64.copysign", 0xa6; "f64.convert_i64_s", 0xb9; "i64.reinterpret_f64", 0xbd; "f64.reinterpret_i64", 0xbf;
-    "ref.is_null", 0xd1; "ref.eq", 0xd3; "ref.as_non_null", 0xd4;
-    "select", 0x1b; "i32.ne", 0x47; "i32.lt_s", 0x48; "i32.lt_u", 0x49;
-    "i32.gt_s", 0x4a; "i32.gt_u", 0x4b; "i32.le_s", 0x4c; "i32.le_u", 0x4d;
-    "i32.ge_s", 0x4e; "i32.ge_u", 0x4f; "i64.eqz", 0x50;
-    "i32.sub", 0x6b; "i32.mul", 0x6c; "i32.div_s", 0x6d; "i32.div_u", 0x6e;
-    "i32.rem_s", 0x6f; "i32.rem_u", 0x70; "i32.and", 0x71; "i32.or", 0x72;
-    "i32.xor", 0x73; "i32.shl", 0x74; "i32.shr_s", 0x75; "i32.shr_u", 0x76;
-    "i32.rotl", 0x77; "i32.rotr", 0x78; "i64.rotl", 0x89; "i64.rotr", 0x8a;
-    "f32.eq", 0x5b; "f32.ne", 0x5c; "f32.lt", 0x5d; "f32.gt", 0x5e;
-    "f32.le", 0x5f; "f32.ge", 0x60; "f64.eq", 0x61; "f64.ne", 0x62;
-    "f64.lt", 0x63; "f64.gt", 0x64; "f64.le", 0x65; "f64.ge", 0x66;
-    "f32.abs", 0x8b; "f32.neg", 0x8c; "f32.add", 0x92; "f32.sub", 0x93;
-    "f32.mul", 0x94; "f32.div", 0x95; "f64.abs", 0x99; "f64.neg", 0x9a; "f64.sqrt", 0x9f;
-    "f32.convert_i32_s", 0xb2; "f32.convert_i64_s", 0xb4; "f32.demote_f64", 0xb6;
-    "f64.convert_i32_s", 0xb7; "f64.promote_f32", 0xbb; "i32.reinterpret_f32", 0xbc;
-    "f32.reinterpret_i32", 0xbe; "i32.extend8_s", 0xc0; "i32.extend16_s", 0xc1 ]
+  let numbered start names = List.mapi (fun i n -> n, start + i) names in
+  let prefixed prefix = List.map (fun n -> prefix ^ "." ^ n) in
+  let compare = ["eq"; "ne"; "lt_s"; "lt_u"; "gt_s"; "gt_u"; "le_s"; "le_u"; "ge_s"; "ge_u"] in
+  let integer = ["clz"; "ctz"; "popcnt"; "add"; "sub"; "mul"; "div_s"; "div_u"; "rem_s"; "rem_u";
+                 "and"; "or"; "xor"; "shl"; "shr_s"; "shr_u"; "rotl"; "rotr"] in
+  let float = ["abs"; "neg"; "ceil"; "floor"; "trunc"; "nearest"; "sqrt"; "add"; "sub"; "mul"; "div";
+               "min"; "max"; "copysign"] in
+  let float_compare = ["eq"; "ne"; "lt"; "gt"; "le"; "ge"] in
+  [ "unreachable", 0x00; "nop", 0x01; "return", 0x0f; "drop", 0x1a; "select", 0x1b;
+    "ref.is_null", 0xd1; "ref.eq", 0xd3; "ref.as_non_null", 0xd4 ]
+  @ numbered 0x45 ("i32.eqz" :: prefixed "i32" compare @ "i64.eqz" :: prefixed "i64" compare
+                   @ prefixed "f32" float_compare @ prefixed "f64" float_compare
+                   @ prefixed "i32" integer @ prefixed "i64" integer
+                   @ prefixed "f32" float @ prefixed "f64" float)
+  @ numbered 0xa7
+    [ "i32.wrap_i64"; "i32.trunc_f32_s"; "i32.trunc_f32_u"; "i32.trunc_f64_s"; "i32.trunc_f64_u";
+      "i64.extend_i32_s"; "i64.extend_i32_u"; "i64.trunc_f32_s"; "i64.trunc_f32_u";
+      "i64.trunc_f64_s"; "i64.trunc_f64_u"; "f32.convert_i32_s"; "f32.convert_i32_u";
+      "f32.convert_i64_s"; "f32.convert_i64_u"; "f32.demote_f64"; "f64.convert_i32_s";
+      "f64.convert_i32_u"; "f64.convert_i64_s"; "f64.convert_i64_u"; "f64.promote_f32";
+      "i32.reinterpret_f32"; "i64.reinterpret_f64"; "f32.reinterpret_i32"; "f64.reinterpret_i64";
+      "i32.extend8_s"; "i32.extend16_s"; "i64.extend8_s"; "i64.extend16_s"; "i64.extend32_s" ]
+
+let memory_ops =
+  List.mapi (fun i (n, align) -> n, (0x28 + i, align))
+    [ "i32.load", 2; "i64.load", 3; "f32.load", 2; "f64.load", 3; "i32.load8_s", 0; "i32.load8_u", 0;
+      "i32.load16_s", 1; "i32.load16_u", 1; "i64.load8_s", 0; "i64.load8_u", 0; "i64.load16_s", 1;
+      "i64.load16_u", 1; "i64.load32_s", 2; "i64.load32_u", 2; "i32.store", 2; "i64.store", 3;
+      "f32.store", 2; "f64.store", 3; "i32.store8", 0; "i32.store16", 1; "i64.store8", 0;
+      "i64.store16", 1; "i64.store32", 2 ]
 
 let saturating =
-  ["i32.trunc_sat_f32_s", 0; "i32.trunc_sat_f64_s", 2;
-   "i64.trunc_sat_f32_s", 4; "i64.trunc_sat_f64_s", 6]
+  List.mapi (fun i n -> n, i)
+    [ "i32.trunc_sat_f32_s"; "i32.trunc_sat_f32_u"; "i32.trunc_sat_f64_s"; "i32.trunc_sat_f64_u";
+      "i64.trunc_sat_f32_s"; "i64.trunc_sat_f32_u"; "i64.trunc_sat_f64_s"; "i64.trunc_sat_f64_u" ]
+  @ ["memory.copy", 10; "memory.fill", 11]
 
 let instructions ~types ~funcs ~globals ~tags ~locals b body =
   let labels = ref [] in
@@ -238,10 +247,20 @@ let instructions ~types ~funcs ~globals ~tags ~locals b body =
       | Op "i31.get_s" -> gc 0x1d
       | Op "i31.get_u" -> gc 0x1e
       | Op "array.len" -> gc 0x0f
+      | Op "any.convert_extern" -> gc 0x1a
+      | Op "extern.convert_any" -> gc 0x1b
+      | Op "memory.size" -> indexed 0x3f 0
+      | Op "memory.grow" -> indexed 0x40 0
+      | Memory (op, offset) ->
+        let code, align = List.assoc op memory_ops in
+        indexed code align; uint b offset
       | Op name ->
         (match List.assoc_opt name opcodes, List.assoc_opt name saturating with
          | Some code, _ -> byte b code
-         | _, Some code -> indexed 0xfc code
+         | _, Some code ->
+           indexed 0xfc code;
+           if code = 10 then byte b 0;
+           if code >= 10 then byte b 0
          | _ -> invalid_arg ("unsupported Wasm operation " ^ name))
       | I32_const n -> byte b 0x41; signed b (Int64.of_int n)
       | I64_const n -> byte b 0x42; signed b n
@@ -254,6 +273,7 @@ let instructions ~types ~funcs ~globals ~tags ~locals b body =
       | Call f -> indexed 0x10 (funcs f) | Tail f -> indexed 0x12 (funcs f)
       | Tail_ref t -> indexed 0x15 (types t) | Ref_func f -> indexed 0xd2 (funcs f)
       | Call_ref t -> indexed 0x14 (types t)
+      | Call_indirect t -> indexed 0x11 (types t); byte b 0
       | Block l -> enter 0x02 l; byte b 0x40 | Loop l -> enter 0x03 l; byte b 0x40
       | Block_result (l, t) -> enter 0x02 l; value types b t
       | Try catches ->
@@ -303,7 +323,10 @@ type unit_ =
     globals : (string * value * bool * instr list) list;
     tags : (string * value list) list;
     functions : func list;
-    exports : (string * kind * string) list
+    exports : (string * kind * string) list;
+    memory : int;
+    data : (int * string) list;
+    table : (int * string list) list
   }
 
 let reachable ?(external_call = ignore) ~roots functions =
@@ -333,7 +356,7 @@ let used_groups ?(globals = []) ?(tags = []) groups imports functions =
       | Global t -> ty t) imports;
   let body = List.iter (function
            | New t | Field (t, _) | Cast t | Test t | Array_fixed (t, _) | Array_new t
-           | Array_get t | Copy t | Tail_ref t | Call_ref t | Set_field (t, _)
+           | Array_get t | Copy t | Tail_ref t | Call_ref t | Call_indirect t | Set_field (t, _)
            | Array_op (_, t) | Ref_null t -> use t
            | Cast_fail (_, a, b) -> use a; use b
            | If (Some t) | Block_result (_, t) -> ty t
@@ -353,7 +376,7 @@ let used_groups ?(globals = []) ?(tags = []) groups imports functions =
             | Sub (_, parent, fields) -> Option.iter use parent; List.iter ty fields) group;
         group :: acc)) groups []
 
-let encode_unit {groups; imports; globals; tags; functions; exports} =
+let encode_unit {groups; imports; globals; tags; functions; exports; memory; data; table} =
   let b = Buffer.create 512 in
   Buffer.add_string b "\000asm\001\000\000\000";
   let section id put items =
@@ -395,22 +418,32 @@ let encode_unit {groups; imports; globals; tags; functions; exports} =
       | group -> byte b 0x4e; vec (shape types) b group) (groups @ extra);
   section 2 (fun b write -> write b) imports;
   section 3 uint sigs;
+  let offset b n = byte b 0x41; signed b (Int64.of_int n); byte b 0x0b in
+  if table <> [] then
+    section 4 (fun b n -> byte b 0x70; byte b 1; uint b n; uint b n)
+      [List.fold_left (fun m (o, fs) -> max m (o + List.length fs)) 0 table];
+  if memory > 0 then section 5 (fun b () -> byte b 0; uint b memory) [()];
   section 13 tag tag_sigs;
   let expr = instructions ~types ~funcs ~globals:global_ids ~tags:tag_ids in
   section 6 (fun b (_, t, mut, init) ->
       value types b t; byte b (Bool.to_int mut); expr ~locals:(index []) b init) globals;
-  section 7 (fun b (n, k, sym) ->
-      let code, lookup = match k with Fn -> 0, funcs | Var -> 3, global_ids | Exn -> 4, tag_ids in
-      string b n; byte b code; uint b (lookup sym)) exports;
+  section 7 (fun b export -> export b)
+    (List.map (fun (n, k, sym) b ->
+         let code, lookup = match k with Fn -> 0, funcs | Var -> 3, global_ids | Exn -> 4, tag_ids in
+         string b n; byte b code; uint b (lookup sym)) exports
+     @ if memory > 0 then [fun b -> string b "memory"; byte b 2; uint b 0] else []);
   let declared = List.concat_map (fun f ->
       List.filter_map (function Ref_func n -> Some (funcs n) | _ -> None) f.body) functions
       |> List.sort_uniq compare in
-  if declared <> [] then section 9 (fun b ids -> byte b 3; byte b 0; vec uint b ids) [declared];
+  section 9 (fun b segment -> segment b)
+    (List.map (fun (o, fs) b -> byte b 0; offset b o; vec (fun b f -> uint b (funcs f)) b fs) table
+     @ if declared = [] then [] else [fun b -> byte b 3; byte b 0; vec uint b declared]);
   section 10 (fun b f ->
       sized b (fun b ->
           vec (fun b (_, t) -> byte b 1; value types b t) b f.locals;
           let locals = index (List.map fst (f.params @ f.locals)) in
           expr ~locals b f.body)) functions;
+  section 11 (fun b (o, bytes) -> byte b 0; offset b o; string b bytes) data;
   Buffer.contents b
 
 let encode ?(groups = []) ?(imports = []) ?(globals = []) ?(tags = []) functions =
@@ -422,4 +455,5 @@ let encode ?(groups = []) ?(imports = []) ?(globals = []) ?(tags = []) functions
   in
   encode_unit { groups; imports = List.map (fun (m,n,d) -> m,n,"$" ^ n,d) imports;
                 globals = List.map (fun (n,_,t,m,i) -> n,t,m,i) globals;
-                tags = List.map (fun (n,_,ts) -> n,ts) tags; functions; exports }
+                tags = List.map (fun (n,_,ts) -> n,ts) tags; functions; exports;
+                memory = 0; data = []; table = [] }

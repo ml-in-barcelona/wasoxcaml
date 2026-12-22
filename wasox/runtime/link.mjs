@@ -7,18 +7,23 @@ const [tmp, ...units] = process.argv.slice(2);
 const here = import.meta.dirname;
 const keep = [];
 let out;
-while (units[0] === '--export' || units[0] === '-o') {
-  if (units.shift() === '--export') keep.push(units.shift());
+let host = 'node';
+while (['--export', '-o', '--host'].includes(units[0])) {
+  const option = units.shift();
+  if (option === '--export') keep.push(units.shift());
+  else if (option === '--host') host = units.shift();
   else out = units.shift();
 }
 out ??= units.at(-1)?.endsWith('.js') ? units.pop() : units.at(-1)?.replace(/\.wasm$/, '.js');
-if (!units.length || !units.every(u => u.endsWith('.wasm')) || !/\.(wasm|js)$/.test(out)) {
-  throw new Error('usage: link.sh [--export SYMBOL] [-o OUTPUT.wasm] UNIT.wasm ... [OUTPUT.js]');
+if (!units.length || !units.every(u => u.endsWith('.wasm')) || !/\.(wasm|js)$/.test(out)
+    || !['node', 'wasmtime'].includes(host) || (host === 'wasmtime' && !out.endsWith('.wasm'))) {
+  throw new Error('usage: link.sh [--host node|wasmtime] [--export SYMBOL] [-o OUTPUT.wasm] UNIT.wasm ... [OUTPUT.js]');
 }
+const wasi = host === 'wasmtime';
 const assets = out.slice(0, -3) + '.assets';
 const target = out.endsWith('.wasm') ? out : `${assets}/code.wasm`;
 if (units.some(u => resolve(u) === resolve(target))) throw new Error(`output would overwrite input: ${target}`);
-const args = ['-link', `${here}/_build`, `${tmp}/runtime`];
+const args = [wasi ? '-link-wasi' : '-link', `${here}/_build`, `${tmp}/runtime`];
 const inits = [];
 const sources = units.map(file => {
   const bytes = readFileSync(file);
@@ -56,23 +61,23 @@ if (process.env.WASM_OPT === '1') {
     process.exit(2);
   }
 }
-const host = WebAssembly.Module.imports(new WebAssembly.Module(code));
+const imports = WebAssembly.Module.imports(new WebAssembly.Module(code));
 function report(launcher = '') {
   if (!process.env.WASOX_REPORT) return;
   const runtime = readFileSync(`${tmp}/runtime`, 'utf8').split('\n').filter(Boolean);
   writeFileSync(process.env.WASOX_REPORT, JSON.stringify({
-    units, inits, keep, runtime, host, wasmBytes: code.length, jsBytes: Buffer.byteLength(launcher),
+    units, inits, keep, runtime, host: imports, wasmBytes: code.length, jsBytes: Buffer.byteLength(launcher),
   }, null, 2) + '\n');
 }
-for (const i of host) {
-  if (i.module !== 'js' || !Object.hasOwn(binding, i.name)) {
+for (const i of imports) {
+  if (wasi ? i.module !== 'wasi_snapshot_preview1' : i.module !== 'js' || !Object.hasOwn(binding, i.name)) {
     throw new Error(`unresolved host import ${i.module}.${i.name}`);
   }
 }
 function launcher() {
   const src = basename(assets);
   const helpers = new Set();
-  const js = host.map(({name}) => {
+  const js = imports.map(({name}) => {
     const entry = binding[name];
     if (!Array.isArray(entry)) return `${name}:${entry}`;
     const [helper, value] = entry;

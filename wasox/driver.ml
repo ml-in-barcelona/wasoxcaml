@@ -38,9 +38,9 @@ let () =
   Clflags.set_o3 ();
   Oxcaml_flags.Flambda2.function_result_types := Set All_functions;
   let rec parse = function
-    | "-link" :: runtime :: report :: args ->
+    | ("-link" | "-link-wasi" as mode) :: runtime :: report :: args ->
       let rec read inputs = function
-        | "--" :: keep -> Wasox_link.link ~runtime keep (List.rev inputs)
+        | "--" :: keep -> Wasox_link.link ~wasi:(mode = "-link-wasi") ~runtime keep (List.rev inputs)
         | file :: size :: len :: rest ->
           let bytes = really_input_string stdin (int_of_string len) in
           read ((file,int_of_string size,bytes) :: inputs) rest

@@ -136,6 +136,11 @@ let instruction op ts =
       | ts -> match acc with d :: ls -> Br_table (List.rev ls, d), ts | [] -> bad op
     in labels [] ts
   | "try_table" -> catches ts | "throw" -> one (fun t -> Throw t)
+  | op when List.mem_assoc op memory_ops ->
+    (match ts with
+     | A o :: rest when String.starts_with ~prefix:"offset=" o ->
+       Memory (op, int_of_string (String.sub o 7 (String.length o - 7))), rest
+     | _ -> Memory (op, 0), ts)
   | _ -> Op op, ts
 
 let instructions ts =
@@ -164,7 +169,7 @@ let instructions ts =
 
 let read text =
   let groups = ref [] and imports = ref [] and globals = ref [] and tags = ref [] in
-  let functions = ref [] and exports = ref [] in
+  let functions = ref [] and exports = ref [] and memory = ref 0 in
   let rec header k n = function
     | S [A "export"; A e] :: rest -> exports := (e,k,n) :: !exports; header k n rest
     | rest -> n, rest
@@ -217,9 +222,10 @@ let read text =
       let locals = List.mapi (name (List.length ps)) locals in
       functions := func ~locals n (List.mapi (name 0) ps) rs (instructions code) :: !functions
     | S (A "elem" :: A "declare" :: A "func" :: _) -> ()
+    | S [A "memory"; A pages] -> memory := int_of_string pages
     | _ -> bad "module field"
   in
   List.iter add (parse text);
   { groups = List.rev !groups; imports = List.rev !imports;
     globals = List.rev !globals; tags = List.rev !tags;
-    functions = List.rev !functions; exports = List.rev !exports }
+    functions = List.rev !functions; exports = List.rev !exports; memory = !memory; data = []; table = [] }

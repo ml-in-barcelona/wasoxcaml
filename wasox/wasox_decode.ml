@@ -126,7 +126,8 @@ let read pool ~prefix bytes =
   let export () =
     let n = string () in
     match byte () with
-    | 0 -> n,Fn,symbol "f" | 3 -> n,Var,symbol "g" | 4 -> n,Exn,symbol "t"
+    | 0 -> Some (n,Fn,symbol "f") | 3 -> Some (n,Var,symbol "g") | 4 -> Some (n,Exn,symbol "t")
+    | 1 | 2 -> ignore (uint ()); None
     | _ -> bad "export kind"
   in
   let op table code = match List.find_opt (fun (_,c) -> c = code) table with
@@ -144,6 +145,7 @@ let read pool ~prefix bytes =
     | 17 -> let n = idx () in if idx () <> n then bad "array.copy"; Copy n
     | 20 -> Test (heap ()) | 22 -> Cast (heap ())
     | 25 -> expect 0; let l = num () in let a = heap () in Cast_fail (l,a,heap ())
+    | 26 -> Op "any.convert_extern" | 27 -> Op "extern.convert_any"
     | 28 -> Op "ref.i31" | 29 -> Op "i31.get_s" | 30 -> Op "i31.get_u"
     | _ -> bad "GC instruction"
   in
@@ -168,8 +170,19 @@ let read pool ~prefix bytes =
     | 0x43 -> Float32 (String.get_int32_le bytes (take 4)) | 0x44 -> Float64 (i64 ())
     | 0xd0 -> Ref_null (heap ()) | 0xd2 -> Ref_func (symbol "f")
     | 0xd5 -> Br_on_null (uint ())
-    | 0xfb -> gc () | 0xfc -> op saturating (uint ())
+    | 0xfb -> gc ()
+    | 0xfc ->
+      (match op saturating (uint ()) with
+       | Op "memory.copy" as i -> expect 0; expect 0; i
+       | Op "memory.fill" as i -> expect 0; i
+       | i -> i)
+    | 0x11 -> let t = idx () in if uint () <> 0 then bad "unexpected encoding"; Call_indirect t
     | 0xfd -> expect 12; let a = i64 () in Vector (a, i64 ())
+    | 0x3f -> expect 0; Op "memory.size" | 0x40 -> expect 0; Op "memory.grow"
+    | code when List.exists (fun (_, (c, _)) -> c = code) memory_ops ->
+      let name, _ = List.find (fun (_, (c, _)) -> c = code) memory_ops in
+      ignore (uint ());
+      Memory (name, uint ())
     | code -> op opcodes code
   in
   let rec expr depth acc =
@@ -203,7 +216,22 @@ let read pool ~prefix bytes =
     if !pos <> stop then bad "function size";
     func ~locals (next "f" f) params rs body
   in
-  let unit_ = ref {groups=[]; imports=[]; globals=[]; tags=[]; functions=[]; exports=[]} in
+  let unit_ = ref {groups=[]; imports=[]; globals=[]; tags=[]; functions=[]; exports=[];
+                   memory=0; data=[]; table=[]} in
+  let offset () =
+    expect 0x41;
+    let n = Int64.to_int (leb true 0) in
+    expect 0x0b; n
+  in
+  let segment () = match byte () with
+    | 0 -> let o = offset () in Some (o, vec (fun () -> symbol "f"))
+    | 3 -> expect 0; ignore (vec uint); None
+    | _ -> bad "element segment"
+  in
+  let data () = match byte () with
+    | 0 -> let o = offset () in let n = uint () in o, String.sub bytes (take n) n
+    | _ -> bad "data segment"
+  in
   if String.sub bytes (take 8) 8 <> "\000asm\001\000\000\000" then bad "header";
   while !pos < String.length bytes do
     let id = byte () in
@@ -215,8 +243,14 @@ let read pool ~prefix bytes =
      | 3 -> sigs := vec signature
      | 13 -> unit_ := {!unit_ with tags = vec (fun () -> next "t" t,tag ())}
      | 6 -> unit_ := {!unit_ with globals = vec global}
-     | 7 -> unit_ := {!unit_ with exports = vec export}
-     | 9 -> pos := stop
+     | 4 | 12 -> pos := stop
+     | 5 ->
+       expect 1;
+       let pages = match byte () with 0 -> uint () | 1 -> let n = uint () in ignore (uint ()); n | _ -> bad "limits" in
+       unit_ := {!unit_ with memory = pages}
+     | 11 -> unit_ := {!unit_ with data = vec data}
+     | 7 -> unit_ := {!unit_ with exports = List.filter_map Fun.id (vec export)}
+     | 9 -> unit_ := {!unit_ with table = List.filter_map Fun.id (vec segment)}
      | 10 -> unit_ := {!unit_ with functions = vec code}
      | _ -> bad (Printf.sprintf "unsupported section %d" id));
     if !pos <> stop then bad "section size"

@@ -3,6 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 OX=${OX:?set OX to an OxCaml 5.4.0-ox19 install prefix}
 NODE=${NODE:-node}
+WASMTIME=${WASMTIME:-$(command -v wasmtime || true)}
 out=${OUT:-$here/_build}
 mkdir -p "$out"
 competitor=yes
@@ -314,6 +315,7 @@ for t in "$@"; do [ -d "$here/${t%%:*}" ] && tests+=("-opaque $t"); tests+=("$t"
 native_only=" tags i32array f32array i8array "
 runtime_only=" strings recstatic objcb rtexn "
 rt_only=" obj objarr objmixed lastarg bytes input marshal output boundary domain digest units/copy "
+if [ -z "$WASMTIME" ]; then echo "wasmtime: not found, skipping the wasmtime column"; fi
 count=0
 for t in "${tests[@]}"; do
   opaque=; [[ $t == "-opaque "* ]] && { opaque=-opaque; t=${t#-opaque }; }
@@ -344,6 +346,7 @@ for t in "${tests[@]}"; do
     src=$here/$name units=$(cat "$src/order") name=${name##*/}$opaque
   fi
   if [ -n "${WASOX_REFERENCE:-}" ]; then builds+=" reference"; fi
+  if [ -n "$WASMTIME" ]; then builds+=" wasmtime"; fi
   srcs=() wasms=()
   for u in $units; do
     if [ "$stdlib" = yes ]; then cp "$src/$u.ml" "$d/$u.ml"
@@ -407,8 +410,17 @@ JS
     capture native ./native.exe
   )
   for m in $builds; do
-    if [ "$m" = wasox ]; then cmd=("$here/../run.mjs" "${wasms[@]}"); else cmd=("$m/$name.js"); fi
-    (cd "$d" && capture "$m" "$NODE" "${cmd[@]}")
+    if [ "$m" = wasmtime ]; then
+      if ! (cd "$d" && "$here/../runtime/link.sh" --host wasmtime -o "wasmtime/$name.wasm" "${wasms[@]}") \
+          > "$d/wasmtime.log" 2>&1; then
+        missing=$(grep -o 'requires js\.[^ ]*' "$d/wasmtime.log" | head -n 1) || { cat "$d/wasmtime.log"; exit 1; }
+        echo "$name:$arg wasmtime: not linked, needs ${missing#requires }"
+        continue
+      fi
+      cmd=("$WASMTIME" run -W gc=y,exceptions=y,tail-call=y,max-wasm-stack=1073741824 -S inherit-env=y --dir . --env "WASOX_ARG=$arg" "wasmtime/$name.wasm")
+    elif [ "$m" = wasox ]; then cmd=("$NODE" "$here/../run.mjs" "${wasms[@]}")
+    else cmd=("$NODE" "$m/$name.js"); fi
+    (cd "$d" && capture "$m" "${cmd[@]}")
     for stream in stdout stderr status order; do
       if [ "$stream" = order ] && ! { [ -s "$d/native.stdout" ] && [ -s "$d/native.stderr" ]; }; then continue; fi
       cmp "$d/native.$stream" "$d/$m.$stream"
