@@ -198,3 +198,16 @@ let () =
   let p = id { big; small = 3 } in
   let q = id { big = p.small; small = p.big } in
   check "field copy" (q.small = big && q.big = 3 && p.big - 1 = big - 1)
+
+type t = A | B | C of int
+
+let[@inline never] is_b (x : t) = x == B
+
+let () =
+  let big = 0x1234567890 in
+  check "phys const" (is_b (id B) && not (is_b (id A)) && not (is_b (Obj.magic (id (big + 1))))
+                      && not (is_b (id (C 1))));
+  check "is_int large" (Obj.is_int (Obj.repr (id big)) && Obj.is_int (Obj.repr (id min_int))
+                        && not (Obj.is_int (Obj.repr (id [| big |]))));
+  check "float array length" (Array.length (id [| 1.; 2.; 3. |]) = 3
+                              && Array.length (id ([||] : float array)) = 0)

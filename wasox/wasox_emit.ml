@@ -132,8 +132,89 @@ let drop_unread_tees (f : W.func) =
   in
   { f with body = List.filter_map keep f.body }
 
+let share_locals (f : W.func) =
+  let open W in
+  let code = (lower_results f).body in
+  let words = function
+    | Wat s -> String.split_on_char ' ' s |> List.filter (( <> ) "")
+    | _ -> []
+  in
+  let opens = function
+    | Block _ | Loop _ | If _ | Block_result _ | Try _ -> 1
+    | Wat _ as i ->
+      List.length (List.filter (fun w -> List.mem w ["block"; "loop"; "if"; "try_table"]) (words i))
+    | _ -> 0
+  in
+  let closes = function
+    | End -> 1
+    | Wat _ as i -> List.length (List.filter (( = ) "end") (words i))
+    | _ -> 0
+  in
+  let in_wat x =
+    List.exists (function
+        | Wat s ->
+          let n = String.length x and m = String.length s in
+          let rec at i = i + n <= m && (String.sub s i n = x || at (i + 1)) in
+          at 0
+        | _ -> false) code
+  in
+  let candidates =
+    List.filter (fun (x, t) -> t <> Eqref && not (in_wat x)) f.locals
+  in
+  let first = Hashtbl.create 64 and last = Hashtbl.create 64 and read_first = Hashtbl.create 16 in
+  let loops = ref [] and stack = ref [] in
+  List.iteri (fun pos i ->
+      (match i with
+       | Get x | Set x | Tee x ->
+         if not (Hashtbl.mem first x) then (
+           Hashtbl.add first x pos;
+           (match i with Get _ -> Hashtbl.replace read_first x () | _ -> ()));
+         Hashtbl.replace last x pos
+       | _ -> ());
+      for _ = 1 to closes i do
+        match !stack with
+        | (start, is_loop) :: rest ->
+          if is_loop then loops := (start, pos) :: !loops;
+          stack := rest
+        | [] -> raise Exit
+      done;
+      let n = opens i in
+      for _ = 1 to n do
+        stack := (pos, (match i with Loop _ -> true | Wat _ -> List.mem "loop" (words i) | _ -> false)) :: !stack
+      done) code;
+  if !stack <> [] then raise Exit;
+  let ranges = List.filter_map (fun (x, t) ->
+      match Hashtbl.find_opt first x with
+      | Some a when not (Hashtbl.mem read_first x) -> Some (x, t, ref a, ref (Hashtbl.find last x))
+      | _ -> None) candidates
+  in
+  let changed = ref true in
+  while !changed do
+    changed := false;
+    List.iter (fun (ls, le) ->
+        List.iter (fun (_, _, a, b) ->
+            if !a <= le && !b >= ls && not (!a > ls && !b < le) then (
+              let a' = min !a ls and b' = max !b le in
+              if a' <> !a || b' <> !b then (a := a'; b := b'; changed := true))) ranges) !loops
+  done;
+  let sorted = List.sort (fun (_, _, a, _) (_, _, b, _) -> compare !a !b) ranges in
+  let slots = ref [] and rename = Hashtbl.create 64 in
+  List.iter (fun (x, t, a, b) ->
+      match List.find_opt (fun (_, t', e) -> t' = t && !e < !a) !slots with
+      | Some (y, _, e) -> Hashtbl.add rename x y; e := !b
+      | None -> slots := (x, t, ref !b) :: !slots) sorted;
+  let name x = Option.value (Hashtbl.find_opt rename x) ~default:x in
+  let rec map = function
+    | Get x -> Get (name x) | Set x -> Set (name x) | Tee x -> Tee (name x)
+    | Results r -> Results { r with values = List.map name r.values; check = List.map map r.check }
+    | i -> i
+  in
+  { f with body = List.map map f.body; locals = List.filter (fun (x, _) -> not (Hashtbl.mem rename x)) f.locals }
+
+let share_locals f = try share_locals f with Exit -> f
+
 let define f =
-  let f = drop_unread_tees f in
+  let f = share_locals (drop_unread_tees f) in
   definitions := f :: !definitions;
   W.print_func buf_funcs (W.lower_results f)
 
@@ -340,7 +421,8 @@ type cont_target =
   | Label of
       { label : string;
         params : (string * repr) option list;
-        exclusive : bool
+        exclusive : bool;
+        inline : (fenv * Flambda.Expr.t) option
       }
   | Dispatch of
       { label : string;
@@ -351,7 +433,7 @@ type cont_target =
   | Return_cont
   | Exn_cont
 
-type fenv =
+and fenv =
   { vars : (string * repr) Variable.Map.t;
     conts : cont_target Continuation.Map.t;
     my_closure : Variable.t option;
@@ -530,6 +612,17 @@ let push_simple_raw st env s =
     ~const:(fun c ->
       push_const st c;
       const_repr c)
+
+let small_immediate s =
+  Simple.pattern_match' s
+    ~var:(fun _ ~coercion:_ -> false)
+    ~symbol:(fun _ ~coercion:_ -> false)
+    ~const:(fun c ->
+      match Reg_width_const.descr c with
+      | Tagged_immediate i ->
+        let i = Target_ocaml_int.to_int64 i in
+        Int64.add i 0x40000000L >= 0L && Int64.add i 0x40000000L < 0x80000000L
+      | _ -> false)
 
 let push_simple st env s repr =
   let from = push_simple_raw st env s in
@@ -1247,7 +1340,8 @@ let primitive st env (p : P.t) : repr option =
       Some Int
     | _ ->
       push_simple st env x Ref;
-      ins st "call $is_int";
+      let y = scratch st Ref in
+      List.iter (emit st) [ W.Tee y; Test "i31"; Get y; Test "$large"; Op "i32.or" ];
       bool_of_i32 st;
       Some Int)
   | Unary (Get_tag, x) ->
@@ -1261,7 +1355,14 @@ let primitive st env (p : P.t) : repr option =
     ins st "struct.get $bigarray 1";
     ins st "i32.const %d array.get $block call $unbox_int" dimension;
     Some Int
-  | Unary (Array_length (Float_array_opt_dynamic | Array_kind Naked_floats), x) ->
+  | Unary (Array_length (Array_kind Naked_floats), x) ->
+    push_simple st env x Ref;
+    let y = scratch st Ref in
+    List.iter (emit st)
+      [ W.Tee y; Test "$float_array"; If (Some W.I64); Get y; Cast "$float_array"; Op "array.len";
+        Op "i64.extend_i32_u"; Else; Get y; Call "$array_length"; End ];
+    Some Int
+  | Unary (Array_length Float_array_opt_dynamic, x) ->
     push_simple st env x Ref;
     ins st "call $array_length";
     Some Int
@@ -1416,6 +1517,10 @@ let primitive st env (p : P.t) : repr option =
       push_simple st env a Int;
       push_simple st env b Int;
       ins st "i64.eq"
+    | _ when small_immediate a || small_immediate b ->
+      push_simple st env a Ref;
+      push_simple st env b Ref;
+      op st "ref.eq"
     | _ ->
       push_simple st env a Ref;
       push_simple st env b Ref;
@@ -1735,7 +1840,7 @@ let rec expr st env e =
   | Let l -> let_expr st env l
   | Let_cont lc -> let_cont st env lc
   | Apply a -> apply st env a
-  | Apply_cont ac -> apply_cont st env ac
+  | Apply_cont ac -> goto st env ac
   | Switch s -> switch st env s
   | Invalid _ -> ins st "unreachable"
 
@@ -2126,7 +2231,7 @@ and emit_code code_id code =
 
 and let_cont st env (lc : Flambda.Let_cont_expr.t) =
   match lc with
-  | Non_recursive { handler; _ } ->
+  | Non_recursive { handler; num_free_occurrences; is_applied_with_traps } ->
     Non_recursive_let_cont_handler.pattern_match handler ~f:(fun k ~body ->
         let h = Non_recursive_let_cont_handler.handler handler in
         Continuation_handler.pattern_match' h ~f:(fun params ~num_occurrences_of_params ~handler:hbody ->
@@ -2147,15 +2252,25 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
                 | _ -> ())
               num_occurrences_of_params;
             let label = fresh_label "k" in
+            let inline =
+              num_free_occurrences = Known One && not is_applied_with_traps
+              && not (Continuation_handler.is_exn_handler h)
+            in
             let env' =
               { env with
-                conts = Continuation.Map.add k (Label { label; params = ps; exclusive = true }) env.conts
+                conts =
+                  Continuation.Map.add k
+                    (Label { label; params = ps; exclusive = true;
+                             inline = (if inline then Some (henv, hbody) else None) })
+                    env.conts
               }
             in
-            emit st (Block label);
-            expr st env' body;
-            emit st End;
-            expr st henv hbody))
+            if inline then expr st env' body
+            else (
+              emit st (Block label);
+              expr st env' body;
+              emit st End;
+              expr st henv hbody)))
   | Recursive handlers ->
     Recursive_let_cont_handlers.pattern_match handlers
       ~f:(fun ~invariant_params ~body conts ->
@@ -2168,13 +2283,13 @@ and let_cont st env (lc : Flambda.Let_cont_expr.t) =
               let loop = fresh_label "loop" in
               let env_body =
                 { env with
-                  conts = Continuation.Map.add k (Label { label = entry; params = ps; exclusive = true }) env.conts
+                  conts = Continuation.Map.add k (Label { label = entry; params = ps; exclusive = true; inline = None }) env.conts
                 }
               in
               let henv =
                 { henv with
                   loop = (incr fresh_counter; !fresh_counter);
-                  conts = Continuation.Map.add k (Label { label = loop; params = ps; exclusive = false }) henv.conts
+                  conts = Continuation.Map.add k (Label { label = loop; params = ps; exclusive = false; inline = None }) henv.conts
                 }
               in
               emit st (Block entry);
@@ -2479,12 +2594,14 @@ and apply st env a =
         List.iter2 push_temp temps env.results;
         emit st Null;
         op st "return"
-      | Some (Label { label; params; _ }) ->
+      | Some (Label { label; params; inline; _ }) -> (
         if exclusive = None then (
           let params = List.filter_map Fun.id params in
           List.iter2 (fun t (_, r) -> push_temp t r) temps params;
           List.iter (fun (n, _) -> emit st (Set n)) (List.rev params));
-        emit st (Br label)
+        match inline with
+        | Some (henv, handler) -> expr st henv handler
+        | None -> emit st (Br label))
       | Some (Dispatch { label; params; which; index }) ->
         let params = List.filter_map Fun.id params in
         List.iter2 (fun t (_, r) -> push_temp t r) temps params;
@@ -2515,12 +2632,19 @@ and exn_branch st env exn_k e =
   | _ -> Misc.fatal_errorf "Wasoxcaml: bad exception continuation %a" Continuation.print handler);
   emit st End
 
+and goto st env ac =
+  match Continuation.Map.find_opt (Apply_cont.continuation ac) env.conts with
+  | Some (Label { params; inline = Some (henv, handler); _ }) ->
+    set_params st env (Apply_cont.args ac) params;
+    expr st henv handler
+  | _ -> apply_cont st env ac
+
 and switch st env s =
   let scrutinee = Switch_expr.scrutinee s in
   let arms = Target_ocaml_int.Map.bindings (Switch_expr.arms s) in
   let arms = List.map (fun (i, a) -> Target_ocaml_int.to_int i, Switch_arm.action a) arms in
   match arms with
-  | [ (_, a) ] -> apply_cont st env a
+  | [ (_, a) ] -> goto st env a
   | [ (0, a0); (1, a1) ] ->
     let local =
       Simple.pattern_match' scrutinee
@@ -2536,9 +2660,9 @@ and switch st env s =
        push_simple st env scrutinee Int;
        op st "i32.wrap_i64");
     emit st (If None);
-    apply_cont st env a1;
+    goto st env a1;
     emit st Else;
-    apply_cont st env a0;
+    goto st env a0;
     emit st End;
     op st "unreachable"
   | _ ->
@@ -2560,7 +2684,7 @@ and switch st env s =
     List.iter
       (fun (_, _, a) ->
         ins st "end";
-        apply_cont st env a)
+        goto st env a)
       labels;
     ins st "end";
     ins st "unreachable"
