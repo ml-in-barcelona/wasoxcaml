@@ -211,7 +211,7 @@ let read pool ~prefix bytes =
     func ~locals (next "f" f) params rs body
   in
   let unit_ = ref {groups=[]; imports=[]; globals=[]; tags=[]; functions=[]; exports=[];
-                   memory=false} in
+                   memory=No_memory} in
   if String.sub bytes (take 8) 8 <> "\000asm\001\000\000\000" then bad "header";
   while !pos < String.length bytes do
     let id = byte () in
@@ -225,7 +225,7 @@ let read pool ~prefix bytes =
      | 6 -> unit_ := {!unit_ with globals = vec global}
      | 5 ->
        if uint () <> 1 || byte () <> 0 then bad "memory";
-       ignore (uint ()); unit_ := {!unit_ with memory = true}
+       ignore (uint ()); unit_ := {!unit_ with memory = Own_memory}
      | 7 -> unit_ := {!unit_ with exports = List.filter_map Fun.id (vec export)}
      | 9 -> pos := stop
      | 10 -> unit_ := {!unit_ with functions = vec code}

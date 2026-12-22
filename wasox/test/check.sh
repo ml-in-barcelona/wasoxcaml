@@ -40,7 +40,7 @@ if [ "$#" = 0 ]; then set -- floatloop:1000 rtexn:3; fi
 wasmtime=$(command -v wasmtime || true)
 if [ -z "$wasmtime" ]; then echo "wasmtime is not on PATH: skipping the wasmtime column" >&2
 elif [ "$minimum" != 0 ]; then
-  if [ "$stdlib" = yes ]; then minimum=$((minimum + 28)); else minimum=$((minimum + 41)); fi
+  if [ "$stdlib" = yes ]; then minimum=$((minimum + 56)); else minimum=$((minimum + 41)); fi
 fi
 skipped=0
 if [ "$competitor" = yes ]; then
@@ -427,7 +427,7 @@ JS
   for m in $builds; do
     case "$m" in
       wasox) cmd=("$NODE" "$here/../run.mjs" "${wasms[@]}") ;;
-      wasmtime) cmd=("$wasmtime" run -W max-wasm-stack=1073741824 --dir . --env "WASOX_ARG=$arg"
+      wasmtime) cmd=("$wasmtime" run -W max-wasm-stack=1073741824 --dir . --env PATH --env "WASOX_ARG=$arg"
                      "wasmtime/$name.wasm") ;;
       *) cmd=("$NODE" "$m/$name.js") ;;
     esac

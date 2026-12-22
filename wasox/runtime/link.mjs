@@ -48,9 +48,25 @@ try {
   if (error.status !== 2) throw error;
   process.exit(2);
 }
+const features = ['gc', 'reference-types', 'tail-call', 'multivalue', 'simd', 'bulk-memory',
+  'nontrapping-float-to-int', 'sign-ext', 'exception-handling'];
+const libc = wasi ? WebAssembly.Module.imports(new WebAssembly.Module(code)).filter(i => i.module === 'libc') : [];
+if (libc.length) {
+  writeFileSync(`${tmp}/program.wasm`, code);
+  try {
+    execFileSync('wasm-merge', [
+      ...features.map(f => `--enable-${f}`), `${here}/c/libc.wasm`, 'libc', `${tmp}/program.wasm`, 'program',
+      '--skip-export-conflicts', '-o', `${tmp}/merged.wasm`,
+    ], opts);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const names = libc.filter(i => i.kind === 'function').map(i => i.name).join(', ');
+    console.error(`This program needs ${names} from libc.wasm, which requires wasm-merge (Binaryen) on PATH.`);
+    process.exit(2);
+  }
+  code = readFileSync(`${tmp}/merged.wasm`);
+}
 if (process.env.WASM_OPT === '1') {
-  const features = ['gc', 'reference-types', 'tail-call', 'multivalue', 'simd', 'bulk-memory',
-    'nontrapping-float-to-int', 'sign-ext', 'exception-handling'];
   try {
     code = execFileSync('wasm-opt', [
       ...features.map(f => `--enable-${f}`), '--closed-world', '-O3', '-O3', '-', '-o', '-',

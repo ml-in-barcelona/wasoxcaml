@@ -309,6 +309,8 @@ type kind = Fn | Var | Exn
 
 let kind = function Function _ -> Fn | Global _ -> Var | Tag _ -> Exn
 
+type memory = No_memory | Own_memory | Imported_memory of string * string
+
 type unit_ =
   { groups : (string * shape) list list;
     imports : (string * string * string * import) list;
@@ -316,7 +318,7 @@ type unit_ =
     tags : (string * value list) list;
     functions : func list;
     exports : (string * kind * string) list;
-    memory : bool
+    memory : memory
   }
 
 let reachable ?(external_call = ignore) ~roots functions =
@@ -399,7 +401,9 @@ let encode_unit {groups; imports; globals; tags; functions; exports; memory} =
     in
     fun b -> string b m; string b n; write b
   in
-  let imports = List.map import imports in
+  let imports = List.map import imports @ match memory with
+    | Imported_memory (m, n) -> [fun b -> string b m; string b n; byte b 2; byte b 0; uint b 0]
+    | No_memory | Own_memory -> [] in
   let sigs = List.map (fun f -> signature (List.map snd f.params) f.results) functions in
   let tag_sigs = List.map (fun (_, ps) -> signature ps []) tags in
   let extra = List.map (fun desc -> ["", desc]) (List.drop (List.length named) !signatures) in
@@ -408,7 +412,7 @@ let encode_unit {groups; imports; globals; tags; functions; exports; memory} =
       | group -> byte b 0x4e; vec (shape types) b group) (groups @ extra);
   section 2 (fun b write -> write b) imports;
   section 3 uint sigs;
-  if memory then section 5 (fun b () -> byte b 0; uint b 1) [()];
+  if memory = Own_memory then section 5 (fun b () -> byte b 0; uint b 1) [()];
   section 13 tag tag_sigs;
   let expr = instructions ~types ~funcs ~globals:global_ids ~tags:tag_ids in
   section 6 (fun b (_, t, mut, init) ->
@@ -418,7 +422,7 @@ let encode_unit {groups; imports; globals; tags; functions; exports; memory} =
     string b n; byte b code; uint b (lookup sym)
   in
   section 7 (fun b write -> write b)
-    ((if memory then [fun b -> string b "memory"; byte b 2; uint b 0] else [])
+    ((if memory <> No_memory then [fun b -> string b "memory"; byte b 2; uint b 0] else [])
      @ List.map export exports);
   let declared = List.concat_map (fun f ->
       List.filter_map (function Ref_func n -> Some (funcs n) | _ -> None) f.body) functions
@@ -441,4 +445,4 @@ let encode ?(groups = []) ?(imports = []) ?(globals = []) ?(tags = []) functions
   encode_unit { groups; imports = List.map (fun (m,n,d) -> m,n,"$" ^ n,d) imports;
                 globals = List.map (fun (n,_,t,m,i) -> n,t,m,i) globals;
                 tags = List.map (fun (n,_,ts) -> n,ts) tags; functions; exports;
-                memory = false }
+                memory = No_memory }

@@ -392,7 +392,7 @@ let combine ~runtime ~wasi keep inputs =
     else []
   in
   let all = stubs :: support :: host @ units in
-  let external_ = if wasi then "wasi_snapshot_preview1" else "js" in
+  let external_ m = if wasi then m = "wasi_snapshot_preview1" || m = "libc" else m = "js" in
   let marked = Hashtbl.create 64 and aliases = Hashtbl.create 32 in
   let required = Hashtbl.create 16 in
   let rec visit id =
@@ -404,7 +404,7 @@ let combine ~runtime ~wasi keep inputs =
             | Global_set g -> not (Hashtbl.mem assignments g)
             | _ -> true) (Hashtbl.find dependencies id) in
         ignore (references (fun n -> visit n; n) body)
-      | Some (_, m, _, _) when m = external_ -> ()
+      | Some (_, m, _, _) when external_ m -> ()
       | Some (file,m,n,expected) ->
         let target = require file m n expected in
         Hashtbl.add aliases id target)
@@ -473,7 +473,7 @@ let combine ~runtime ~wasi keep inputs =
     | None -> id
   in
   let imports = List.concat_map (fun u ->
-      List.filter (fun (m,_,id,_) -> m = external_ && live id) u.imports) all in
+      List.filter (fun (m,_,id,_) -> external_ m && live id) u.imports) all in
   let globals = List.concat_map (fun u ->
       List.filter_map (fun (id,t,mut,init) ->
           if live id then Some (id,t,mut,references resolve init) else None) u.globals) all in
@@ -492,9 +492,12 @@ let combine ~runtime ~wasi keep inputs =
                 List.map (fun (n,k,id) -> n,k,resolve id) roots in
   let groups = used_groups ~globals ~tags (List.rev pool.groups)
       (List.map (fun (m,n,_,d) -> m,n,d) imports) functions in
-  let memory = imports <> [] && wasi || List.exists (fun f -> List.exists (function
-      | Op n -> List.mem_assoc n memory_ops || n = "memory.size" || n = "memory.grow"
-      | _ -> false) f.body) functions in
+  let memory =
+    if List.exists (fun (m,_,_,_) -> m = "libc") imports then Imported_memory ("libc","memory")
+    else if imports <> [] && wasi || List.exists (fun f -> List.exists (function
+        | Op n -> List.mem_assoc n memory_ops || n = "memory.size" || n = "memory.grow"
+        | _ -> false) f.body) functions then Own_memory
+    else No_memory in
   let code = encode_unit {groups;imports;globals;tags;functions;exports;memory} in
   code, List.sort compare (List.of_seq (Hashtbl.to_seq_keys required))
 
