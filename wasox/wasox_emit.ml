@@ -56,6 +56,15 @@ let repr_opts_of_arity arity = List.map repr_of_kind_ws (Flambda_arity.unarize a
 
 let reprs_of_arity arity = List.filter_map Fun.id (repr_opts_of_arity arity)
 
+let sig_repr (k : K.With_subkind.t) =
+  match K.With_subkind.kind k, K.With_subkind.nullable k with
+  | Value, Non_nullable when K.With_subkind.non_null_value_subkind k = Boxed_float -> Some F64
+  | _ -> repr_of_kind_ws k
+
+let sig_repr_opts arity = List.map sig_repr (Flambda_arity.unarize arity)
+
+let sig_reprs arity = List.filter_map Fun.id (sig_repr_opts arity)
+
 let repr_of_standard_int (k : K.Standard_int.t) =
   match k with
   | Tagged_immediate | Naked_immediate -> Int
@@ -252,8 +261,8 @@ let code_sig code_id =
     let m = code_meta code_id in
     let sg =
       { fname = code_name code_id;
-        params = reprs_of_arity (Code_metadata.params_arity m);
-        results = reprs_of_arity (Code_metadata.result_arity m)
+        params = sig_reprs (Code_metadata.params_arity m);
+        results = sig_reprs (Code_metadata.result_arity m)
       }
     in
     let param r = " (param " ^ wasm_type r ^ ")" and result r = " (result " ^ wasm_type r ^ ")" in
@@ -362,12 +371,13 @@ type fstate =
     mutable dying : (Variable.t * int) list;
     mutable clear : string list;
     mutable keep_ref : bool;
+    mutable boxes : (string * string) list;
     library_init : Symbol.t option
   }
 
 let state ?library_init ?self () =
   { locals = []; body = []; library_init; self;
-    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = []; dying = []; clear = []; keep_ref = false }
+    addends = Continuation.Map.empty; accumulating = false; scratch = []; once = []; dying = []; clear = []; keep_ref = false; boxes = [] }
 
 let bindings = List.rev_map (fun (n, r) -> n, value r)
 
@@ -441,6 +451,8 @@ let coerce st ~from ~to_ =
   | Int, Ref -> box_int st
   | I64, Int -> norm63 st
   | Int, I64 -> ()
+  | F64, Ref -> emit st (New "$float")
+  | Ref, F64 -> emit st (Cast "$float"); emit st (Field ("$float", 0))
   | _ -> Misc.fatal_error "Wasoxcaml: impossible coercion"
 
 let const_repr (c : Reg_width_const.t) =
@@ -521,7 +533,13 @@ let push_simple_raw st env s =
 
 let push_simple st env s repr =
   let from = push_simple_raw st env s in
-  coerce st ~from ~to_:repr
+  match from, repr, st.body with
+  | F64, Ref, W.Get x :: rest when List.mem_assoc x st.boxes ->
+    let b = List.assoc x st.boxes in
+    st.body <- rest;
+    List.iter (emit st)
+      W.[Get b; Op "ref.is_null"; If (Some Eqref); Get x; New "$float"; Tee b; Else; Get b; End]
+  | _ -> coerce st ~from ~to_:repr
 
 let unit_value st = emit st (I32_const 0); emit st (Op "ref.i31")
 
@@ -1168,6 +1186,9 @@ let primitive st env (p : P.t) : repr option =
     ins st "array.len";
     ins st "i64.extend_i32_u";
     Some Int
+  | Unary (Unbox_number Naked_float, x) when simple_repr env x = F64 ->
+    push_simple st env x F64;
+    Some F64
   | Unary (Unbox_number b, x) ->
     let (_, r) as bt = box_type b in
     push_simple st env x Ref;
@@ -2008,11 +2029,11 @@ and register_code code_id code =
       ->
       let params =
         List.filter_map
-          (fun bp -> repr_of_kind_ws (Bound_parameter.kind bp))
+          (fun bp -> sig_repr (Bound_parameter.kind bp))
           (Bound_parameters.to_list params)
       in
       let results =
-        reprs_of_arity (Code_metadata.result_arity (Code0.code_metadata code))
+        sig_reprs (Code_metadata.result_arity (Code0.code_metadata code))
       in
       code_sigs :=
         Code_id.Map.add code_id
@@ -2021,8 +2042,9 @@ and register_code code_id code =
 
 and emit_code code_id code =
   let sg = Code_id.Map.find code_id !code_sigs in
-  let result_opts = repr_opts_of_arity (Code_metadata.result_arity (Code0.code_metadata code)) in
-  let boxed = sg.results = [Ref] && List.filter_map Fun.id result_opts = [Int] in
+  let result_opts = sig_repr_opts (Code_metadata.result_arity (Code0.code_metadata code)) in
+  let unboxed = List.filter_map Fun.id result_opts in
+  let boxed = sg.results = [Ref] && unboxed <> [Ref] && List.length unboxed = 1 in
   Function_params_and_body.pattern_match (Code0.params_and_body code)
     ~f:(fun
         ~return_continuation
@@ -2046,19 +2068,20 @@ and emit_code code_id code =
           my_closure = Some my_closure;
           loop = 0;
           results = sg.results;
-          result_opts = List.map (function Some Int when boxed -> Some Ref | r -> r) result_opts
+          result_opts = List.map (function Some _ when boxed -> Some Ref | r -> r) result_opts
         }
       in
-      let param_names = ref [] in
+      let param_names = ref [] and lazy_boxes = ref [] in
       let env =
         List.fold_left
           (fun env bp ->
-            match repr_of_kind_ws (Bound_parameter.kind bp) with
+            match sig_repr (Bound_parameter.kind bp) with
             | None -> env
             | Some r ->
               incr fresh_counter;
               let name = Printf.sprintf "$p%d" !fresh_counter in
               param_names := (name, r) :: !param_names;
+              if r <> Option.get (repr_of_kind_ws (Bound_parameter.kind bp)) then lazy_boxes := name :: !lazy_boxes;
               { env with
                 vars = Variable.Map.add (Bound_parameter.var bp) (name, r) env.vars
               })
@@ -2072,6 +2095,7 @@ and emit_code code_id code =
         else None
       in
       let st = state ?self () in
+      st.boxes <- List.map (fun n -> n, fresh_local st "box" Ref) !lazy_boxes;
       expr st env body;
       if st.accumulating then accumulate_returns st;
       let export =
@@ -2082,11 +2106,16 @@ and emit_code code_id code =
       let export =
         match export with
         | Some name when boxed ->
-          let open W in
-          define (func ~export:name (code_name code_id) params [I64; Eqref] ~locals:["$e", Eqref]
-            (List.map (fun (n,_) -> Get n) params @
-             [Call sg.fname; Set "$e"; Get "$e"; Op "ref.is_null"; Op "i32.eqz"; If None;
-              I64_const 0L; Get "$e"; Op "return"; End; Call "$unbox_int"; Null]));
+          let r = List.hd unboxed in
+          let w = state () in
+          List.iter (fun (n, _) -> emit w (Get n)) params;
+          List.iter (emit w) W.[Call sg.fname; Set "$e"; Get "$e"; Op "ref.is_null"; Op "i32.eqz"; If None];
+          push_dummy w r;
+          List.iter (emit w) W.[Get "$e"; Op "return"; End];
+          of_uniform w r;
+          emit w Null;
+          define (W.func ~export:name (code_name code_id) params [value r; Eqref]
+            ~locals:(("$e", W.Eqref) :: bindings w.locals) (List.rev w.body));
           None
         | _ -> export
       in
@@ -2385,6 +2414,7 @@ and apply st env a =
       op st "i64.add";
       emit st (Set "$sum");
       List.iter (fun n -> emit st (Set n)) params;
+      List.iter (fun (_, b) -> emit st Null; emit st (Set b)) st.boxes;
       emit st (Br "$recur");
       true
     | _ -> false
@@ -2597,7 +2627,7 @@ let rec collect ?caller ?(closures = Simple.Map.empty) e =
       when Continuation.equal ret k &&
            Continuation.equal exn (Exn_continuation.exn_handler (Apply_expr.exn_continuation a)) ->
       let sg = Code_id.Map.find id !code_sigs in
-      if sg.results = [Int] then
+      if sg.results = [Int] || sg.results = [F64] then
         code_sigs := Code_id.Map.add id {sg with fname = sg.fname ^ ".boxed"; results = [Ref]} !code_sigs
     | _ -> ())
   | Apply_cont _ | Switch _ | Invalid _ -> ()
